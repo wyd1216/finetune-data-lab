@@ -1,0 +1,42 @@
+:root {
+  color-scheme: light;
+  --ink: #202e2c;
+  --accent: #00635c;
+  --rule: #cbd5ce;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  max-width: 54rem;
+  margin: 0 auto;
+  padding: 1.3rem clamp(1rem, 4vw, 3rem) 3rem;
+  background: #faf9f5;
+  color: var(--ink);
+  font: 1rem/1.9 "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  overflow-wrap: anywhere;
+}
+
+header, footer { padding: 1rem 0; border-block-end: 1px solid var(--rule); }
+footer { border-block: 1px solid var(--rule); margin-top: 3rem; }
+h1, h2, h3 { font-family: "Noto Serif CJK SC", "Songti SC", serif; line-height: 1.5; }
+h1 { font-size: clamp(1.65rem, 4vw, 2.35rem); color: #173b37; }
+h2 { margin-top: 2.2rem; }
+a { color: var(--accent); text-underline-offset: .2em; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+.skip:not(:focus) {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+th, td { padding: .5rem; border: 1px solid var(--rule); text-align: start; vertical-align: top; }
+th, pre { background: #eaf0ea; }
+pre { padding: .8rem 1rem; overflow: auto; }
+code { font-size: .88em; }
+.local-reference code { color: #405953; background: #eef3ee; padding: .05em .2em; }
+img { max-width: 100%; }

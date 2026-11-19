@@ -1,0 +1,69 @@
+/*-- scss:defaults --*/
+$web-font-path: false;
+$body-bg: #faf9f5;
+$body-color: #202e2c;
+$link-color: #00635c;
+$primary: #00635c;
+$border-color: #cbd5ce;
+$font-family-sans-serif: "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+$headings-font-family: "Noto Serif CJK SC", "Songti SC", "STSong", serif;
+$headings-font-weight: 650;
+$font-size-root: 17px;
+
+/*-- scss:rules --*/
+:root { --ink: #202e2c; --accent: #00635c; --muted: #465957; --rule: #cbd5ce; }
+body { line-height: 1.85; }
+#quarto-document-content { min-width: 0; padding-bottom: 3rem; }
+#quarto-document-content p { overflow-wrap: break-word; }
+#title-block-header { border-bottom: 1px solid var(--rule); padding: .3rem 0 1.1rem; margin-bottom: 1.6rem; }
+#title-block-header .title { color: #173b37; line-height: 1.38; letter-spacing: .015em; }
+#title-block-header .subtitle { color: var(--muted); font-size: 1.14rem; margin-top: .55rem; }
+#quarto-sidebar .sidebar-title { font-family: $headings-font-family; font-weight: 700; }
+.sidebar-item { margin-block: .18rem; }
+.sidebar-item .chapter-number, h1 .chapter-number { color: var(--accent); }
+h2 { margin-top: 2.1rem; font-size: 1.45rem; line-height: 1.55; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.reading-map { border-block: 1px solid var(--rule); margin: 1.5rem 0; }
+.reading-map p { margin: 0; }
+.reading-map p + p { border-top: 1px solid var(--rule); }
+.reading-map a { display: block; padding: .8rem .9rem; color: var(--ink); text-decoration: none; }
+.reading-map strong { color: var(--accent); }
+.reading-map a:hover, .reading-map a:focus-visible { background: #e7efea; }
+.evidence-map, .flow-map { background: #eef3ee; padding: 1.1rem 1.35rem; border-left: 4px solid var(--accent); margin-block: 1rem; }
+.map-row + .map-row { border-top: 1px solid var(--rule); }
+.map-row p { display: grid; grid-template-columns: .95fr 1.1fr 1.3fr; gap: .8rem; align-items: center; font-size: .92rem; margin: 0; padding: .7rem 0; }
+.map-row .origin, .flow-map li strong { color: #005a53; font-weight: 700; }
+.map-row .transform::before, .map-row .result::before { content: "→ "; color: var(--accent); }
+.flow-map ol { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.flow-map li { position: relative; padding: .45rem 0 .65rem 2.15rem; counter-increment: step; }
+.flow-map li:not(:last-child)::after { content: ""; position: absolute; left: .72rem; top: 1.8rem; bottom: -.45rem; border-left: 1px solid #84a89f; }
+.flow-map li::before { content: counter(step); position: absolute; left: 0; top: .55rem; width: 1.5rem; height: 1.5rem; border-radius: 50%; color: white; background: #00635c; font: 600 .8rem/1.5rem sans-serif; text-align: center; }
+.flow-branch { display: block; padding-top: .7rem; margin-top: .5rem; border-top: 1px dashed #7e9a92; font-size: .92rem; }
+.flow-map p:last-child { margin-bottom: 0; }
+table.table { width: 100%; margin: 1.2rem 0 1.6rem; font-size: .91rem; }
+.table th { background-color: #e4ede7; color: #17433d; font-weight: 650; }
+.table :is(th,td) { padding: .65rem .7rem; vertical-align: top; overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 600px) {
+  .map-row p { grid-template-columns: 1fr; gap: .1rem; }
+  .map-row .transform, .map-row .result { padding-left: .65rem; }
+  .table :is(th,td) { padding: .42rem .3rem; }
+  table.table { font-size: .86rem; line-height: 1.6; }
+  .flow-map, .evidence-map { padding: .8rem; }
+}
+
+#quarto-sidebar .sidebar-title a { font-size: 1.08rem; text-wrap: balance; }
+#quarto-sidebar .sidebar-menu-container > .sidebar-item { margin-block: .6rem; }
+#quarto-sidebar .sidebar-item-text { line-height: 1.5; }
+#quarto-document-content { max-width: 46rem; width: 100%; margin-inline: auto; }
+body:has(.reading-map) #title-block-header {
+  padding: clamp(1.2rem, 3vw, 2.4rem);
+  margin-top: .75rem;
+  background: linear-gradient(108deg, #154640 64%, #205951);
+  border-bottom: .35rem solid #9cb9aa;
+}
+body:has(.reading-map) #title-block-header .title { color: #fffcf4; }
+body:has(.reading-map) #title-block-header .subtitle { color: #dfece2; margin-bottom: 0; }
+body:has(.reading-map) main section.level1 > h1 { font-size: 1.5rem; }
+@media (max-width: 600px) {
+  body:has(.reading-map) #title-block-header { margin-top: .25rem; }
+}

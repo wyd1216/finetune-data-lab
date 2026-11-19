@@ -1,0 +1,84 @@
+# 项目档案 {.unnumbered}
+
+以下是原项目文档和初版 README 的完整记录。标题中的规模、版本和结论属于记录当时的批次。阅读方法、比较任务或设计新来源时，可以先读六章正文，再按主题查找对应的实验。
+
+文中指向原始影像、运行回执、共享数据或仓库配置的条目以可复制的路径显示。路径以项目根目录为基准，使用这些资料需要相应的本地工作区和数据访问权限。公开来源保留外部链接。
+
+## 架构与规范
+
+查项目目标、共用契约，以及最初如何把研究需求拆解为生产步骤。
+
+- [架构取舍：质量优先、减少人工负担、组件可替换](archive/design/ARCHITECTURE.md)
+- [设计草稿：逐图、逐主张的骨病灶多模态问答](archive/design/BONE_CASE_CLAIM_CONTRACT_DRAFT.md)
+- [骨肿瘤微调数据准备：流程、动机与验收报告](archive/design/BONE_DATA_PREPARATION_PROCESS_REPORT.md)
+- [ULS CT：明确目标选择条件](archive/design/BONE_ULS_TARGET_CONTRACT.md)
+- [项目初版 README 与历史运行指南](archive/design/PROJECT_HISTORY.md)
+- [数据交付与训练格式约定](archive/design/format_contract.md)
+
+## 数据来源
+
+查影像、原报告与结构化标注的可获取性、配对条件和使用边界。
+
+- [骨肿瘤同病例多模态证据调研](archive/sources/BONE_CASE_EVIDENCE_RESEARCH.md)
+- [骨肿瘤病例检索对照：标题锚定与结构化主题](archive/sources/BONE_CASE_RETRIEVAL_STUDY.md)
+- [骨影像逐项陈述的参考材料与验证边界](archive/sources/BONE_CLAIM_REFERENCE_RESEARCH.md)
+- [骨病灶来源：患者分组、原件引用与小规模实物验收](archive/sources/BONE_LESION_SOURCE_READINESS.md)
+- [现有骨肿瘤病灶区域标注的复用可行性](archive/sources/BONE_LOCALIZATION_SOURCE_FEASIBILITY.md)
+- [独立阴性参考：获取决策与移交准备](archive/sources/BONE_NEGATIVE_REFERENCE_ACCESS.md)
+- [阴性监督与患者分组：来源就绪审计](archive/sources/BONE_NEGATIVE_SUPERVISION_READINESS.md)
+- [骨肿瘤相关公开来源：替代申请渠道的使用建议](archive/sources/BONE_OPEN_SOURCE_ALTERNATIVES.md)
+- [患者分组评估参考：新阳性储备与阴性来源缺口](archive/sources/BONE_PATIENT_REFERENCE_RESERVE.md)
+- [骨肿瘤影像报告生成数据获取](archive/sources/BONE_RRG_ACQUISITION.md)
+- [骨肿瘤来源与引用绑定基线](archive/sources/BONE_SOURCE_BASELINE.md)
+- [Spine-Mets：两患者 CT／SEG 原件接入与隔离报告](archive/sources/BONE_SPINE_CT_ORIGINAL_PROBE.md)
+- [骨肿瘤任务的独立参考材料核验](archive/sources/BONE_TUMOR_REFERENCE_RESEARCH.md)
+- [骨肿瘤任务：来源调研与监督信号选择](archive/sources/BONE_TUMOR_SOURCES.md)
+- [骨病变原始标注参考与固定灰度显示](archive/sources/GRAZ_BONE_REFERENCE.md)
+- [PMC 有界分页采集](archive/sources/PMC_PAGED_COLLECTION.md)
+
+## 任务构建
+
+查各类任务如何实施，从首批构建到后续扩充。
+
+- [从胸片标注构建英文影像所见](archive/recipes/ANNOTATION_FINDINGS.md)
+- [病例级骨病灶诊断数据：独立配方与首批交付](archive/recipes/BONE_CASE_DIAGNOSIS.md)
+- [骨肿瘤临床观察：继承冻结分组的下一批来源](archive/recipes/BONE_CLINICAL_CONTINUATION.md)
+- [骨肿瘤临床观察小规模试产](archive/recipes/BONE_CLINICAL_TRIAL.md)
+- [骨病灶诊断续批：来源适配与累计交付](archive/recipes/BONE_DIAGNOSIS_EXPANSION.md)
+- [骨肿瘤诊断数据：非商业研究层与保留集扩充](archive/recipes/BONE_DIAGNOSIS_RESEARCH.md)
+- [骨肿瘤来源实体与属性的版本化重建](archive/recipes/BONE_ENTITY_REFINEMENT.md)
+- [骨病灶来源参考定位：首批构建与验收](archive/recipes/BONE_LOCALIZATION_BUILD.md)
+- [骨病灶来源参考定位：100 条扩量交付](archive/recipes/BONE_LOCALIZATION_SCALE100.md)
+- [骨肿瘤来源参考：存在性与条件定位混合试产](archive/recipes/BONE_SOURCE_DETECTION_PILOT.md)
+- [骨病灶来源参考：100 条存在性与条件定位扩量](archive/recipes/BONE_SOURCE_DETECTION_SCALE100.md)
+- [1,000 条来源参考存在性与条件定位：扩量及实践验收](archive/recipes/BONE_SOURCE_DETECTION_SCALE1000.md)
+- [Spine-Mets：规范化派生参考与 CT 辅助定位试产](archive/recipes/BONE_SPINE_CT_DERIVED_REFERENCE.md)
+- [骨肿瘤场景：首轮真实构建与项目迭代](archive/recipes/BONE_TUMOR_BUILD.md)
+- [ULS23：固定10个新来源前缀的CT病灶候选批次](archive/recipes/BONE_ULS_CT_BATCH10.md)
+- [ULS23：CT病灶像素定位配方与真实训练预处理](archive/recipes/BONE_ULS_CT_LOCALIZATION_TRIAL.md)
+- [ULS：另立保留数值尾部的单图显示版本](archive/recipes/BONE_ULS_TAIL_DISPLAY.md)
+- [骨肿瘤来源标签监督](archive/recipes/SOURCE_SUPERVISION.md)
+
+## 评估与实验
+
+查质量门槛、基准选择、框架预处理和开发实验的实际结果。
+
+- [独立参考质量基线](archive/evaluation/BENCHMARK.md)
+- [骨病例逐图证据与阶段筛选验收](archive/evaluation/BONE_CASE_CLAIM_VALIDATION.md)
+- [骨病例数据质量与自动采集改进](archive/evaluation/BONE_CASE_QUALITY_UPGRADE.md)
+- [同病例多模态影像：配对与交付验收](archive/evaluation/BONE_CASE_VALIDATION.md)
+- [新版逐项评估的来源相对回归](archive/evaluation/BONE_CLAIM_REGRESSION.md)
+- [骨病例来源队列准入验收](archive/evaluation/BONE_COHORT_VALIDATION.md)
+- [骨肿瘤数据：混合整图筛选修复与零调用验收](archive/evaluation/BONE_FIGURE_GATE_FIX.md)
+- [骨病灶定位：来源参考基线与真实校准](archive/evaluation/BONE_LOCALIZATION_BASELINE.md)
+- [骨病例问答质量改进与验收](archive/evaluation/BONE_QUALITY_IMPROVEMENT.md)
+- [外部骨骼影像来源参考回归](archive/evaluation/BONE_REFERENCE_BENCHMARK.md)
+- [来源参考存在性与条件定位：评估能力与视觉基线](archive/evaluation/BONE_SOURCE_DETECTION_EVALUATION.md)
+- [骨肿瘤源数据：生成前质量检查 v1](archive/evaluation/BONE_TUMOR_QUALITY.md)
+- [ULS23 CT候选：固定显示质量筛查](archive/evaluation/BONE_ULS_CT_QUALITY.md)
+- [ULS 显示信息保留与固定邻层上下文审计](archive/evaluation/BONE_ULS_DISPLAY_CONTEXT_AUDIT.md)
+- [ULS 显式目标点定位：开发质量筛查](archive/evaluation/BONE_ULS_SEEDED_QUALITY.md)
+- [BSTT_CT v2 离线空间配对验收](archive/evaluation/CT_REFERENCE_VALIDATION.md)
+- [训练框架预处理验收](archive/evaluation/FRAMEWORK_VALIDATION.md)
+- [质量改进验收记录](archive/evaluation/QUALITY_VALIDATION.md)
+- [验收记录](archive/evaluation/VALIDATION.md)

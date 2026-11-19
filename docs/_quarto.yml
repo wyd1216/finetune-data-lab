@@ -1,0 +1,39 @@
+project:
+  type: book
+  output-dir: _book
+  post-render: python3 _assets/render_archive.py
+
+book:
+  title: "多模态医疗数据工程"
+  subtitle: "从任务定义到训练集交付"
+  favicon: _assets/book.png
+  search: true
+  sidebar:
+    style: docked
+  chapters:
+    - index.qmd
+    - task.qmd
+    - evidence.qmd
+    - pipeline.qmd
+    - recipes.qmd
+    - quality.qmd
+    - delivery.qmd
+    - references.qmd
+
+lang: zh
+format:
+  html:
+    theme: [cosmo, _assets/handbook.scss]
+    toc: true
+    toc-title: "本章内容"
+    number-sections: true
+    number-depth: 1
+    link-external-icon: false
+    grid:
+      body-width: 760px
+      sidebar-width: 250px
+      margin-width: 205px
+execute:
+  enabled: false
+filters:
+  - _assets/archive-links.lua

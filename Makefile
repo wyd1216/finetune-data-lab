@@ -9,3 +9,13 @@ demo:
 	uv run --locked finetune-data demo
 doctor:
 	uv run --locked finetune-data doctor --config configs/default.yaml
+
+# Quarto may also be installed as a user-local official distribution.
+QUARTO ?= $(or $(shell command -v quarto),$(wildcard $(HOME)/.local/opt/quarto/bin/quarto),quarto)
+export QUARTO
+.PHONY: docs docs-preview
+docs:
+	"$(QUARTO)" render docs
+
+docs-preview:
+	"$(QUARTO)" preview docs --host 127.0.0.1 --no-browser
