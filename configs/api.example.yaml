@@ -1,0 +1,19 @@
+# Optional API path; not used by the default Codex backend.
+# Copy locally and replace endpoints, models and token rates with actual values.
+backend: data_designer
+cleaner: builtin
+max_cost_usd: 1.0
+max_model_calls: 10
+max_total_tokens: 100000
+generator:
+  base_url: https://YOUR-PROVIDER.example/v1
+  model: YOUR-VISION-GENERATOR
+  api_key_env: DATA_API_KEY
+  input_usd_per_million: 1.0
+  output_usd_per_million: 1.0
+judge:
+  base_url: https://YOUR-PROVIDER.example/v1
+  model: YOUR-VISION-JUDGE
+  api_key_env: DATA_API_KEY
+  input_usd_per_million: 1.0
+  output_usd_per_million: 1.0

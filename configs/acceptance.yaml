@@ -1,0 +1,22 @@
+# Bounded live acceptance for --target 10, then --target 100 in a new run.
+# Prepare the original reference set first: finetune-data benchmark prepare.
+# The reference images and their connected source groups are never used for training.
+# Relative paths are interpreted from the working directory; run from finetune-data-lab/.
+# Override this location with --benchmark-manifest when using a different shared data root.
+backend: codex
+cleaner: builtin
+benchmark_manifest: ../datasets/benchmarks/vqarad/identity_manifest.json
+max_model_calls: 1000
+max_total_tokens: 1000000
+retries: 2
+codex_timeout_seconds: 180
+seed: 42
+split_ratios: [0.8, 0.1, 0.1]
+pairs_per_record: 2
+sources:
+  enabled: [pmc, huggingface]
+  max_candidates: 30
+  max_records: 80
+  max_download_bytes: 150000000
+  allowed_licenses: [cc0-1.0, cc-by-4.0, cc-by-3.0]
+  hf_max_rows_per_dataset: 100

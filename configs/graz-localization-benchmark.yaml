@@ -1,0 +1,8 @@
+# Frozen external localization calibration; no training or reference generation.
+# Evaluate every eligible calibration reference (currently three); no replacement.
+backend: codex
+cleaner: builtin
+max_model_calls: 6
+max_total_tokens: 200000
+retries: 1
+codex_timeout_seconds: 240

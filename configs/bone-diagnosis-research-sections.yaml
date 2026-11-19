@@ -1,0 +1,40 @@
+contract: case-diagnosis-1
+candidate_manifest: runs/bone-clinical-trial-v1/candidate-manifest.json
+benchmark_manifest: ../datasets/benchmarks/identity-union-v8.json
+reusable_http:
+- runs/bone-clinical-trial-v1/production/sources/http
+- runs/bone-clinical-trial-v2/production/sources/http
+target_cases: 100
+max_documents: 100
+max_http_attempts: 300
+max_download_bytes: 150000000
+max_model_calls: 120
+max_total_tokens: 3000000
+codex_generator_model: gpt-6.1-sol
+codex_judge_model: gpt-6.1-sol
+codex_timeout_seconds: 300
+allowed_licenses:
+- cc-by-4.0
+- cc-by-3.0
+- cc-by-2.5
+- cc-by-2.0
+- cc0-1.0
+- cc-by-nc-4.0
+- cc-by-nc-3.0
+- cc-by-nc-2.5
+- cc-by-nc-2.0
+- cc-by-nc-sa-4.0
+- cc-by-nc-sa-3.0
+- cc-by-nc-sa-2.5
+- cc-by-nc-sa-2.0
+continue_from: runs/bone-diagnosis-research-v1
+parser_development_documents:
+- PMC10753991
+- PMC10884722
+- PMC4752370
+- PMC8776644
+- PMC11735377
+queue_policy: training-priority-1
+data_scope: noncommercial-research
+ranking_policy: task-first-1
+source_contract: diagnosis-original-jats-2

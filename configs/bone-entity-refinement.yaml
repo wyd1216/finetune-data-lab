@@ -1,0 +1,27 @@
+# Reuse verified clinical-trial-v1 source bytes; no discovery or image downloads.
+qa_contract: image-claims-2
+generation_policy: conservative-revision-1
+phase_policy: exclude_explicit_non_diagnostic
+cohort_policy: source_reported_bone_centered_tumor
+cohort_semantics: entity-attributes-1
+cohort_repair_policy: 'off'
+backend: codex
+codex_generator_model: gpt-6.1-sol
+codex_judge_model: gpt-6.1-sol
+cleaner: builtin
+max_model_calls: 60
+max_total_tokens: 1500000
+retries: 1
+codex_timeout_seconds: 300
+benchmark_manifest: ../datasets/benchmarks/identity-union-v4.json
+split_ratios: [1.0, 0.0, 0.0]
+pairs_per_record: 2
+sources:
+  enabled: [pmc]
+  pmc_pairing_mode: single_case
+  pmc_required_modalities: []
+  max_candidates: 60
+  max_records: 20
+  # Unused by fixed-source refinement; the source config schema minimum is 1024.
+  max_download_bytes: 1024
+  allowed_licenses: [cc-by-4.0, cc-by-3.0, cc0-1.0]

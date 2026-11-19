@@ -1,0 +1,9 @@
+# Same nine existing CT displays; a separately metered boundary-instruction comparison.
+# Keep baseline settings equal. Report default-model and sampling uncertainty.
+# The reported-token threshold is checked between calls, not within an active call.
+backend: codex
+cleaner: builtin
+max_model_calls: 9
+max_total_tokens: 300000
+retries: 0
+codex_timeout_seconds: 240

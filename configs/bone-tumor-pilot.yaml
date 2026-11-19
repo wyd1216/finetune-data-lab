@@ -1,0 +1,24 @@
+# First bounded bone-tumor imaging VQA pilot. Source labels remain source evidence.
+# All output is train-only: patient-level identifiers are unavailable in BTXRD.
+backend: codex
+cleaner: builtin
+# VQA-RAD + external FracAtlas reference subset. New runs only; old configs remain in run receipts.
+benchmark_manifest: ../datasets/benchmarks/identity-union-v4.json
+# v1 inspection used 8 calls / 187,113 reported tokens before source fixes.
+# This v2 budget keeps the combined pilot within about 1M reported tokens.
+max_model_calls: 52
+max_total_tokens: 800000
+retries: 1
+codex_timeout_seconds: 240
+seed: 42
+split_ratios: [1.0, 0.0, 0.0]
+pairs_per_record: 2
+sources:
+  enabled: [pmc, btxrd]
+  max_candidates: 24
+  max_records: 30
+  max_records_per_source: {pmc: 12, btxrd: 18}
+  # Original BTXRD v1 ZIP is 840,474,929 bytes, downloaded by streaming.
+  max_download_bytes: 1000000000
+  allowed_licenses: [cc0-1.0, cc-by-4.0, cc-by-3.0]
+  hf_max_rows_per_dataset: 30

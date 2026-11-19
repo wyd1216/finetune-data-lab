@@ -1,0 +1,16 @@
+# Small REAL source + Codex model acceptance run. No API key or API pricing.
+backend: codex
+cleaner: builtin
+max_model_calls: 10
+max_total_tokens: 250000
+retries: 0
+codex_timeout_seconds: 180
+pairs_per_record: 1
+# One accepted example can demonstrate export; split tests run separately.
+split_ratios: [1.0, 0.0, 0.0]
+sources:
+  enabled: [pmc]
+  max_candidates: 8
+  max_records: 4
+  max_download_bytes: 20000000
+  allowed_licenses: [cc0-1.0, cc-by-4.0, cc-by-3.0]

@@ -1,0 +1,25 @@
+[project]
+name = "finetune-data-lab"
+version = "0.1.0"
+description = "AI-driven dataset engineering for multimodal medical models"
+requires-python = ">=3.11,<3.12"
+dependencies = ["httpx>=0.28,<1", "pydantic>=2.14.2,<3", "PyYAML>=6,<7", "Pillow>=11,<13", "numpy>=2,<3", "datasets>=3,<6", "huggingface-hub>=0.28,<2"]
+
+[project.optional-dependencies]
+ct = ["pydicom==3.0.2"]
+api = ["data-designer>=0.9.7,<0.10", "pandas>=2.2,<3"]
+curation = ["py-data-juicer>=1.4,<3", "ray>=2.49,<3"]
+engines = ["data-designer>=0.9.7,<0.10", "pandas>=2.2,<3", "py-data-juicer>=1.4,<3", "ray>=2.49,<3"]
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+
+[project.scripts]
+finetune-data = "finetune_data_lab.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

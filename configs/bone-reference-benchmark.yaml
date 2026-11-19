@@ -1,0 +1,7 @@
+# External source-label regression, not clinical validation. No API keys.
+backend: codex
+cleaner: builtin
+max_model_calls: 32
+max_total_tokens: 700000
+retries: 1
+codex_timeout_seconds: 240

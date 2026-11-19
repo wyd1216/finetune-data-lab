@@ -1,0 +1,7 @@
+# Bounded evaluation of current schema-4 judges; not a training build.
+backend: codex
+cleaner: builtin
+max_model_calls: 10
+max_total_tokens: 300000
+retries: 1
+codex_timeout_seconds: 240

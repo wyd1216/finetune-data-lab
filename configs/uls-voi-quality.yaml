@@ -1,0 +1,8 @@
+# Current fixed CT display audit, not an independent medical benchmark.
+# Token usage is checked between calls; it cannot stop a running CLI exactly.
+backend: codex
+cleaner: builtin
+max_model_calls: 9
+max_total_tokens: 300000
+retries: 0
+codex_timeout_seconds: 240

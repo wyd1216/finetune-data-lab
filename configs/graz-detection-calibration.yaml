@@ -1,0 +1,8 @@
+# Source-positive external calibration. Three frozen source patients; no retries.
+# The token threshold stops the next call, not a call already in progress.
+backend: codex
+cleaner: builtin
+max_model_calls: 6
+max_total_tokens: 150000
+retries: 0
+codex_timeout_seconds: 240

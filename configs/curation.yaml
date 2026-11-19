@@ -1,0 +1,4 @@
+# Optional mature cleaner. Install with uv sync --locked --extra curation.
+# All default task/source/Codex limits still apply.
+backend: codex
+cleaner: data_juicer

@@ -1,0 +1,24 @@
+# Source assertion admission + strict image claims. No independent medical truth claim.
+qa_contract: image-claims-1
+phase_policy: exclude_explicit_non_diagnostic
+cohort_policy: source_reported_bone_centered_tumor
+# Existing immutable parent packages predate portable XML; use original local JATS.
+cohort_xml_dir: runs/bone-case-topics-v2/sources/documents
+backend: codex
+cleaner: builtin
+max_model_calls: 24
+max_total_tokens: 700000
+retries: 1
+codex_timeout_seconds: 300
+benchmark_manifest: ../datasets/benchmarks/identity-union-v4.json
+split_ratios: [1.0, 0.0, 0.0]
+pairs_per_record: 2
+sources:
+  enabled: [pmc]
+  pmc_pairing_mode: single_case
+  pmc_required_modalities: [XR]
+  pmc_search_strategy: topic_title
+  max_candidates: 40
+  max_records: 5
+  max_download_bytes: 60000000
+  allowed_licenses: [cc-by-4.0, cc-by-3.0, cc0-1.0]

@@ -1,0 +1,18 @@
+# Single-case image-only multi-modality QA; clinical context is reference-only.
+backend: codex
+cleaner: builtin
+max_model_calls: 20
+max_total_tokens: 500000
+retries: 1
+codex_timeout_seconds: 240
+benchmark_manifest: ../datasets/benchmarks/identity-union-v4.json
+split_ratios: [1.0, 0.0, 0.0]
+pairs_per_record: 2
+sources:
+  enabled: [pmc]
+  pmc_pairing_mode: single_case
+  pmc_required_modalities: [XR]
+  max_candidates: 12
+  max_records: 3
+  max_download_bytes: 30000000
+  allowed_licenses: [cc-by-4.0, cc-by-3.0, cc0-1.0]

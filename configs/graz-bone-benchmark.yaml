@@ -1,0 +1,8 @@
+# Fixed four-patient calibration of single-XR lesion visibility.
+# This does not certify the production multimodal claim contract.
+backend: codex
+cleaner: builtin
+max_model_calls: 24
+max_total_tokens: 600000
+retries: 1
+codex_timeout_seconds: 240

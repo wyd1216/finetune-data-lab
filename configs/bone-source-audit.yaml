@@ -1,0 +1,8 @@
+# Metadata only. Patient, exam, series, image and case counts stay separate.
+sources: [eay131, multicare, btxrd]
+max_download_bytes: 350000000
+max_http_attempts: 80
+retries: 1
+timeout_seconds: 60
+btxrd_index: ../datasets/bone_tumor/curated/btxrd-quality-v1
+development_release_root: ../datasets/bone_tumor/releases

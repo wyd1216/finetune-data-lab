@@ -1,0 +1,9 @@
+# Fixed nine source-derived center-plane displays and explicit target point.
+# A development observation, never an independent clinical or training gate.
+# The reported token limit is checked between calls, not inside a running call.
+backend: codex
+cleaner: builtin
+max_model_calls: 9
+max_total_tokens: 300000
+retries: 0
+codex_timeout_seconds: 240

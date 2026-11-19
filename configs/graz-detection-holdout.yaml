@@ -1,0 +1,8 @@
+# All eight frozen source patients. Use --split holdout explicitly.
+# Keep the same protocol as calibration. Never replace failures or buy retries.
+backend: codex
+cleaner: builtin
+max_model_calls: 8
+max_total_tokens: 250000
+retries: 0
+codex_timeout_seconds: 240

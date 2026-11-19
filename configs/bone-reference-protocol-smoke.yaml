@@ -1,0 +1,7 @@
+# Small replay after the text-comparison contract fix; not a new blind holdout.
+backend: codex
+cleaner: builtin
+max_model_calls: 12
+max_total_tokens: 300000
+retries: 1
+codex_timeout_seconds: 240

@@ -1,0 +1,16 @@
+# Five fixed development sources, cohort extraction only. No QA or images.
+qa_contract: image-claims-1
+cohort_policy: source_reported_bone_centered_tumor
+cohort_repair_policy: evidence_binding_once
+backend: codex
+cleaner: builtin
+max_model_calls: 10
+max_total_tokens: 400000
+retries: 0
+codex_timeout_seconds: 300
+benchmark_manifest: ../datasets/benchmarks/identity-union-v4.json
+split_ratios: [1.0, 0.0, 0.0]
+sources:
+  enabled: [pmc]
+  pmc_pairing_mode: single_case
+  pmc_required_modalities: [XR]

@@ -1,0 +1,7 @@
+# Independent, bounded evaluation. A complete run is not clinical validation.
+backend: codex
+cleaner: builtin
+max_model_calls: 50
+max_total_tokens: 1000000
+retries: 1
+codex_timeout_seconds: 180
