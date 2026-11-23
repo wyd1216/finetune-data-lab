@@ -6,6 +6,47 @@
 
 公开来源续批 v2 增加 8 次检查，原报告明确给出股骨、椎体、骶骨、肱骨、棘突或肋骨转移。另有 3 次解剖部位关键词命中因疑似而隔离。v2 复用 v1 原件并冻结原划分，累计 67 次合格配对，训练 57、验证 5、测试 5。两个保留分区文件与 v1 字节一致，共校验 160 个三维体文件。新增影像原件约 0.68 GB。 [v2 数据卡](../../../../datasets/bone_tumor/releases/petwb-bone-rrg-v2/DATA_CARD.md) · [v2 验收回执](../../../../datasets/bone_tumor/releases/petwb-bone-rrg-v2.validation.json)
 
+## 骨肿瘤 RRG 构建效率实测
+
+在同一台机器上，用本地 MedGemma processor、相同的两个 CPU 线程和每批 4 张图像，对改动前后分别运行真实 TRL 与 LLaMA-Factory 预处理。每个框架每轮使用新的临时缓存，依次启动，耗时包含进程启动。HME 采用全部 32 张评估片。BTXRD 从 3,000 张训练包中取同一连续分片，起始行索引为 1,497（从零起算）。
+
+| 实际处理范围 | 前后各运行 | 双框架原耗时 | 双框架新耗时 | 耗时下降 |
+|---|---:|---:|---:|---:|
+| HME 验证与测试，32 张 XR | 3 轮，中位数 | 56.77 秒 | 30.18 秒 | 46.8% |
+| BTXRD 训练分片，32 张 XR | 1 轮 | 54.02 秒 | 33.03 秒 | 38.8% |
+
+HME 原来每个小批都重新准备数据。日志显示，LLaMA-Factory 对 32 行累计分词 144 行次，TRL 累计转换 256 行次。现在每个框架只准备 32 行，各批仍逐图检查像素、图序、报告答案监督边界与截断。两组实测中，优化前后所有框架质量回执字段相同，代码摘要单独比较。较早的采集日志缺少分阶段时间，整条联网流水线的加速比仍待实测。分片与断点恢复分别参考了 Hugging Face Datasets 和 aria2 的做法。[Hugging Face Datasets 行选择与分片](https://huggingface.co/docs/datasets/en/process) · [aria2 续传与完整性校验](https://aria2.github.io/manual/en/html/aria2c.html)
+
+用 HME v5 原件离线重放采集和构建时，先核对患者划分，38 张候选中有 2 张可以在下载前排除，节省 266,294 字节。其余 36 张参加图像身份检查，4 张因标注计数冲突隔离。模拟在一张 2,066,957 字节的图像下载途中断开，恢复时只取剩余 494,093 字节，并通过发布方整图 SHA-256 校验。再次执行已完成的采集新增 0 次请求。重建得到验证集 22 张／12 位患者、测试集 10 张／7 位患者，51 个影像、标签、导出及来源文件与原包逐字节一致。
+
+本地运行回执位于 `runs/rrg-efficiency-v1/summary.json`。后续 HME 采集会逐次记录元数据阶段和文件阶段的实际耗时、尝试次数和接收字节。扩大临床原报告队列时，可用每小时新增的合格独立检查数衡量来源产率，并单列标注合成报告的产量。
+
+### 在下载 CT 和 MRI 前估算产量
+
+PETWB 先在 490 次检查的中文原报告上应用既有规则，再用 ZIP 中央目录核对同次 PET、CT 和附带的元数据。若被筛除的检查与合格检查有同模态、同长度、同 CRC 的体文件，两者都进入字节核验。最终身份按 SHA-256 判定。缺少必要的比对原件时，相关检查保留待核状态。
+
+| 在冻结来源上回放 | 旧入口处理量 | 新入口处理量 | 交付核对 |
+|---|---:|---:|---|
+| PETWB 首批，冷启动时所需影像范围 | 72 次检查，5.770 GB | 59 次检查，4.723 GB | 训练 49、验证 5、测试 5，三份清单逐字节一致 |
+| PETWB 续批，从初版复用 | 继承 72 次，另取 8 次 | 继承 59 次，另取 8 次 | 累计训练 57、验证 5、测试 5，三份清单逐字节一致 |
+| CancerVerse 常规 CT，单次训练来源预检 | 读取 17 个保留集影像文件，共 2.381 GB | 从已校验清单取得相同摘要，影像读取 0 字节 | 同样筛出 102 个已有候选和 20 个拟获取的对照，预检与身份复核清单逐字节一致 |
+
+GB 按十进制计。PETWB 首批节省的 1,047,473,603 字节来自逐检查的实际 ZIP 范围；续批继承这同一笔节省。回放用本地原件复核字节、来源和患者划分。新的生产运行在 `yield.jsonl` 中记录分阶段耗时、首次在本次运行落地且合格的检查数，以及每小时产量。全部复用缓存时，速率字段留空。
+
+新来源可用 `finetune-data rrg inspect-idc` 扫描本地 IDC 索引。它按来源、患者和检查分组，沿分割或放疗轮廓记录中的实际序列引用核对 CT／MR 和指定标签。索引中的 Study UID、同检查出现的标注对象、明确指向目标图像的标注分别计数。六个集合的实测中，Soft-tissue-Sarcoma 有 51 位患者、102 个 MR Study UID、204 对直接引用目标序列的 `GTV_Mass` 轮廓，匹配的影像与轮廓合计约 2.08 GB。这些数据属于四肢软组织肉瘤，可作为邻近任务的结构化监督候选。TCGA-SARC 的 508 条分割记录指向显微病理图像。本轮预检将同检原报告的可配对数量记为未知。[IDC 索引字段](https://idc-index.readthedocs.io/en/latest/indices_reference.html) · [Soft-tissue-Sarcoma 原始数据说明](https://www.cancerimagingarchive.net/collection/soft-tissue-sarcoma/)
+
+PETWB 的 `--plan-only` 生成检查队列和预计字节数，移除该参数即可按同一份冻结计划执行。IDC 预检支持按集合名片段查找来源，按每 GB 预计覆盖的候选患者数列出核验顺序。正式采集还需核对疾病范围、既有患者预留和轮廓几何。
+
+```sh
+.venv/bin/python scripts/build_petwb_bone_rrg.py --source-cache runs/petwb-bone-rrg-v1 \
+  --run runs/petwb-planning --plan-only
+.venv/bin/finetune-data rrg inspect-idc --index /path/to/idc_index.parquet \
+  --seg-index /path/to/seg_index.parquet --rtstruct-index /path/to/rtstruct_index.parquet \
+  --collection-contains sarc --target-label GTV_Mass --output runs/mr-source-preflight.json
+```
+
+本次两版发布的对照摘要、索引版本和实际回放结果保存于 `runs/rrg-source-efficiency-v2/acceptance.json`。
+
 ## 已有公开来源
 
 - PETWB-REP 的 v2 包含去标识 PET、CT 原始体数据及匿名检查号，v3 提供修复后的中文原报告。按原报告结论中的骨转移表述筛选，保留原文和双模态原件，以独立骨转移子集发布。发布清单给出下载、隔离、划分和工程验证的实际结果。训练端需接入三维体数据。定量 SUV 报告需要进一步核实发布者提供的 SUVbw 派生体数据及其与模型输入的对应关系。[影像与元数据](https://zenodo.org/records/18670487) · [中文原报告](https://zenodo.org/records/19649618)
@@ -43,6 +84,40 @@ CancerVerse 3.5.1 的公开索引可匿名下载。该版本的 24,422 个 CT �
   --publish ../datasets/bone_tumor/releases/petwb-bone-rrg-v1 \
   --workers 16
 ```
+
+## 独立评估扩充与备用来源
+
+CancerVerse CT 骨转移评估从原患者划分中的 7 个检查候选复查。5 次有可追溯的现检骨病灶证据，按既定分区新增验证 1 次、测试 4 次。另 1 次病灶判断依赖 PSMA 功能影像，1 次只从既往病灶语境关联骨折，均隔离。新增目标保存 Findings、Impression、结构化来源标签与精确证据片段。疗效、既往比较和其他器官发现留在原报告中。新版评估共 27 个来源患者组和 37 个完整体文件，22 条父版记录逐条对照一致，三维框架预处理仍待验收。 [v2 数据卡](../../../../datasets/benchmarks/bone-rrg-3d-holdout-v2/DATA_CARD.md) · [v2 验收](../../../../datasets/benchmarks/bone-rrg-3d-holdout-v2.validation.json)
+
+DOLCHID 作者报告 262 位患者，各有一份术前 CBCT 及对应病理。首批固定 24 位来源患者，验证与测试各 12 例。从初轮保留的 26,164,440 字节继续下载，将大的 ZIP 成员分段传输后按原顺序拼接。共取得 48 个冻结的官方影像与掩码成员，归档范围为 3,289,364,640 字节。成员通过 ZIP CRC 核验，原件按 SHA256 入册，成套复验涵盖全部 24 个影像—掩码配对、病灶切面、报告与标签。每个分区含 8 例成釉细胞瘤和 4 例牙源性囊肿。数据保留完整体文件，报告对应掩码选定的单张轴位片。 [数据卡](../../../../datasets/benchmarks/dolchid-rrg-cbct-holdout-v1/DATA_CARD.md) · [验收回执](../../../../datasets/benchmarks/dolchid-rrg-cbct-holdout-v1.validation.json) · [DOLCHID 官方发布](https://doi.org/10.6084/m9.figshare.30156622.v1) · [来源论文](https://pmc.ncbi.nlm.nih.gov/articles/PMC13187427/)
+
+| 备用来源 | 配对与访问核查 | 预期用途 |
+|:---|:---|:---|
+| [Spinal-Multiple-Myeloma-SEG](https://www.cancerimagingarchive.net/collection/spinal-multiple-myeloma-seg/) | 实际下载并校验 IDC 索引，确认 67 位患者、72 次检查、576 个 CT 和 144 个分割序列，均为 CC BY 4.0。每检一套常规 CT 合计约 37.2 GB，DICOM 分割约 6.6 GB。抽样的常规 CT 与分割文件可匿名访问。 [IDC 下载入口](https://portal.imaging.datacommons.cancer.gov/collections/spinal_multiple_myeloma_seg/) | 已完成 67 位来源患者的 CT 病灶标注引导评估，验证 34 例、测试 33 例，骨髓瘤单列。 |
+| [Spine-Mets-CT-SEG](https://www.cancerimagingarchive.net/collection/spine-mets-ct-seg/) | 全源 55 位患者，影像和临床标注表均为 CC BY 4.0。从 IDC 匿名镜像下载了 49 位通过元数据预检的患者，约 18.9 GB。 | 脊柱骨转移标注引导 RRG 评估，验证 16 例、测试 21 例。空间参考为受累整椎体，来源未提供肿瘤轮廓。 |
+| [Osteosarcoma Explorer](https://datacommons.swmed.edu/cce/ose/downloads.php) | 发布页列出 10 位四肢高分级骨肉瘤患者的多序列术前 MRI。文件入口本次跳转到机构登录，发布页未列出逐检放射学原报告。 | MRI 候选。匿名获取和报告监督均待核查。 |
+
+骨髓瘤首批保留 67 位来源患者的划分表，按传输量从各组选择 12 位，每人保留一次检查。1 例配对可直接解析的常规 CT，23 例配对作者用于病灶标注的 40 keV 重建。核验包括每帧病灶掩码的物理位置，最大配对位置残差约 0.00006 mm，以及从原 DICOM 重算全部 24 例的体素、报告和标签。最终按来源患者分组，训练分区为空。报告覆盖标注支持的脊柱溶骨性病灶。 [数据卡](../../../../datasets/benchmarks/myeloma-rrg-holdout-v1/DATA_CARD.md) · [验收回执](../../../../datasets/benchmarks/myeloma-rrg-holdout-v1.validation.json) · [TCIA 来源与方法](https://www.cancerimagingarchive.net/collection/spinal-multiple-myeloma-seg/)
+
+扩展版沿用全部 67 位 IDC 影像患者的冻结分组。首版的 24 例报告、标签和原件及派生体文件通过字节一致性核验。新增 43 位患者，每人保留一次检查，验证新增 22 例，测试新增 21 例。从原始 DICOM 逐例复算了 67 条配对和报告。1 例直接核对来源 SOP，66 例核对同患者、同次检查、同参考坐标系及逐帧物理网格。最大配对位置残差约 0.00009 mm。两组患者标识无重叠。 [扩展版数据卡](../../../../datasets/benchmarks/myeloma-rrg-holdout-v2/DATA_CARD.md) · [扩展版验收](../../../../datasets/benchmarks/myeloma-rrg-holdout-v2.validation.json)
+
+Spine-Mets 在下载前排除两位开发患者、一例来源病变类型冲突及三例受累节段缺分割的患者，并冻结病例分区。49 套 CT 与 SEG 下载完整，12 例因空间门槛隔离。37 例发布数据从原始 DICOM 和来源标注表逐例复算，核对 UID、逐帧物理网格、派生体素、报告和结构化标签。原始 SEG 保留原件和维度索引问题记录，派生掩码按原 CT SOP 与物理网格对齐。6 例来源对照仅依据明确的原表记录，阳性掩码描述受累整椎体的范围。[数据卡](../../../../datasets/benchmarks/spine-mets-rrg-holdout-v1/DATA_CARD.md) · [验收回执](../../../../datasets/benchmarks/spine-mets-rrg-holdout-v1.validation.json)
+
+IDC 索引下载地址、SHA256 和分来源筛选索引保留在运行目录。MRI 和其他 CT 备用来源的病例数按后续实际交付计。
+
+### 平片独立评估与常规 CT 扩充的来源预检
+
+| 来源 | 实际核验 | 当前用途 |
+|:---|:---|:---|
+| GRAZPEDWRI-DX v2 | 官方 CSV 与 Supervisely 标注 ZIP 均通过 MD5。20,327 张影像的标注全部能按文件名连接元数据。`bonelesion` 覆盖 24 位患者、42 张图，`boneanomaly` 覆盖 95 位患者、192 张图。 | 按匿名患者 ID 建立儿童腕部征象报告评估。提供来源明确的骨病灶、骨异常和骨折标签。目标疾病诊断和肿瘤阴性标签留空。[数据](https://doi.org/10.6084/m9.figshare.14825193.v2) · [论文](https://doi.org/10.1038/s41597-022-01328-z) |
+| 伊斯兰堡原发骨肿瘤病例系列 | 作者发布 11 组平片与掩码，7 例来源良性、4 例来源恶性。病例编号按两类分别编号，尚未核实患者映射和同检报告。 | 保留为原发骨肿瘤平片候选，患者级验证与测试规模暂计零。[作者发布](https://github.com/yasirhafeez840/Dr_Shahabuddin_Siddiqui) · [研究论文](https://www.frontiersin.org/journals/digital-health/articles/10.3389/fdgth.2026.1926330/full) |
+| 其他原发骨肿瘤平片来源 | BTXRD 的原始来源已包括 MedPix 和 Radiopaedia。湘雅的骨肿瘤与骨感染队列公开了来源记录，影像文件受限。已有五中心原发骨肿瘤研究的文件也需申请。 | 独立评估仍需确认患者分组、原报告或标注依据，以及与 BTXRD 的病例重叠。[BTXRD 数据论文](https://doi.org/10.1038/s41597-024-04311-y) · [湘雅来源](https://zenodo.org/records/13858808) · [五中心论文](https://pmc.ncbi.nlm.nih.gov/articles/PMC7689511/) |
+| Pelvic Bone Tumour CT | 已通过 Zenodo API 核实公开访问和 CC BY 4.0。ZIP 中央目录有 11 个训练 CT 与同名掩码、1 个无对应影像的训练掩码，以及 10 组来源测试数据。训练掩码样本存在不同前景值，公开档案缺类别表、同次报告和可靠患者映射。 | 记录为骨盆 CT 候选。须先确认掩码语义、来源患者和参考依据才可进入监督数据。[Zenodo 发布](https://zenodo.org/records/6426349) |
+| Merlin、EAY131、TCGA-SARC | Merlin 原图和报告需完成研究数据使用申请。既有 EAY131 的骨肿瘤候选须确认成像是否覆盖原发部位。TCGA-SARC 公开 CT/MR 与患者映射，官方包缺逐检查放射学报告。 | 作为不同部位或中心的候选，逐来源依据与样本数独立记录。[Merlin 数据论文](https://www.nature.com/articles/s41586-026-10181-8) · [EAY131](https://www.cancerimagingarchive.net/collection/eay131/) · [TCGA-SARC](https://www.cancerimagingarchive.net/collection/tcga-sarc/) |
+
+腕部评估从四个原图 ZIP 读取所需成员，累计保存约 123 MB 官方字节范围。冻结分区中 72 位患者全部配对通过，共 146 张图，已和完整 BTXRD 的 3,746 张原图比较文件和解码像素摘要。原始 16 位 PNG、标注坐标和显示图逐例可追溯。[腕部验收](../../../../datasets/benchmarks/graz-wrist-rrg-holdout-v1.validation.json)
+
+常规 CT 训练用本地 CancerVerse 已配对候选 120 次，并下载 20 次有明确现检证据的骨转移对照。对照冻结下载清单为 2,540,551,338 字节。140 次候选最终通过 122 次，10 次处于重复组，6 次缺少可独立使用的本次骨转移措辞，2 次无法明确区分器官与椎体病灶。原发队列中软骨肉瘤来源病例的训练印象限定为当前 CT 直接支持的左肩胛骨软骨样肿块。所有发布数据只用于本地非商业研究。[CT 验收](../../../../datasets/bone_tumor/releases/bone-rrg-ct-training-research-v1.validation.json)
 
 ## 原发恶性病例与其他模态的续查
 

@@ -6,7 +6,7 @@
 
 ## 阅读项目手册
 
-《多模态医疗数据工程：从任务定义到训练集交付》用六章介绍通用流程，比较 QA 与报告生成的证据要求，并解释怎样验收一批数据。[手册导读](docs/index.qmd) · [资料索引](docs/references.qmd) · [原始档案](docs/archive/)
+《多模态医疗数据工程：从任务定义到训练集交付》用七章介绍通用流程，并为医学视觉问答和放射学报告生成各设一章。可按手头的数据直达对应章节。[手册导读](docs/index.qmd) · [QA 数据构建](docs/qa.qmd) · [RRG 数据构建](docs/rrg.qmd) · [资料索引](docs/references.qmd)
 
 安装 Quarto CLI 后，在项目根目录运行以下命令。手册构建使用 Python 3 标准库和 Quarto 自带的 Pandoc，无需医学数据。已在 Quarto 1.9.37 上验证。可用 `make docs QUARTO=/path/to/quarto` 指定可执行文件。[Quarto 官方下载](https://quarto.org/docs/download/)
 

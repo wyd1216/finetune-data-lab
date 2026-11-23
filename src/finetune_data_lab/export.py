@@ -1009,9 +1009,25 @@ def verify_export(output: Path) -> dict:
     """Verify file hashes, source isolation, both adapter schemas, and image loads."""
     output = Path(output).resolve()
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("version", "").startswith(("graz-wrist-rrg-holdout-", "bone-rrg-ct-training-research-",
+                                               "spine-mets-rrg-holdout-", "hme-xr-rrg-holdout-")):
+        from .rrg import verify_report_release
+        return verify_report_release(output)
     schema_version = manifest.get("schema_version")
     if schema_version == "annotation-findings-1":
         from .annotation_findings import verify
+        return verify(output)
+    if schema_version == "btxrd-annotation-findings-1":
+        from .btxrd_findings import verify
+        return verify(output)
+    if schema_version == "btxrd-annotation-report-1":
+        from .btxrd_report import verify
+        return verify(output)
+    if schema_version == "btxrd-annotation-report-1000-1":
+        from .btxrd_report_scale import verify
+        return verify(output)
+    if schema_version == "btxrd-annotation-report-3000-1":
+        from .btxrd_report_expansion import verify
         return verify(output)
     if schema_version == 8:
         from .case_diagnosis import verify_diagnosis_export

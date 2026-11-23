@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 import csv
 import hashlib
 import json
@@ -14,6 +15,7 @@ import httpx
 from huggingface_hub import HfApi, hf_hub_download
 
 from build_petwb_bone_rrg import CHUNK, digest, read_json, require, sha, volume_header, write_json
+from finetune_data_lab.rrg_run import TransferLimit
 from finetune_data_lab.storage import RunLock
 
 
@@ -379,13 +381,13 @@ def deduplicate(selected, pins):
             {selected[i]["study_id"]: reason for i, reason in skipped.items()})
 
 
-def acquire_volume(work, folder, identifier, pin, client, native_hub):
+def acquire_volume(work, folder, identifier, pin, client, native_hub, *, ledger=None):
     target = folder / f"{identifier}.nii.gz"
     spool = work / "partial" / f"{identifier}.part"
     if target.exists():
         require(target.stat().st_size == pin["bytes"] and sha(target) == pin["source_sha256"], "Saved CT digest changed")
         return volume_header(target)
-    if native_hub and not spool.exists():
+    if native_hub and ledger is None and not spool.exists():
         try:
             downloaded = Path(hf_hub_download(
                 REPO, f"CancerVerse/{identifier}/ct.nii.gz", repo_type="dataset", revision=REV,
@@ -408,7 +410,8 @@ def acquire_volume(work, folder, identifier, pin, client, native_hub):
                 headers = {"Accept-Encoding": "identity"}
                 if existing:
                     headers["Range"] = f"bytes={existing}-"
-                with client.stream("GET", link(identifier), headers=headers) as result:
+                reservation = ledger.transfer(identifier, pin["bytes"] - existing) if ledger else nullcontext(None)
+                with reservation as consume, client.stream("GET", link(identifier), headers=headers) as result:
                     result.raise_for_status()
                     require(result.headers.get("content-encoding", "identity") == "identity", "Unpinned encoding")
                     expected_range = f"bytes {existing}-{pin['bytes']-1}/{pin['bytes']}"
@@ -417,6 +420,8 @@ def acquire_volume(work, folder, identifier, pin, client, native_hub):
                              result.headers.get("content-range") == expected_range), "Unexpected download range")
                     with spool.open("ab") as output:
                         for block in result.iter_raw(chunk_size=CHUNK):
+                            if consume:
+                                consume(len(block))
                             existing += len(block)
                             require(existing <= pin["bytes"], "Oversized response body")
                             output.write(block)
@@ -424,21 +429,35 @@ def acquire_volume(work, folder, identifier, pin, client, native_hub):
             geometry = volume_header(spool)
             spool.rename(target)
             return geometry
+        except TransferLimit:
+            raise
         except (httpx.HTTPError, OSError, ValueError, EOFError):
             if attempt == 2:
                 raise
             time.sleep(3 * (attempt + 1))
 
 
-def acquire_exam(work, stage, row, pins, native_hub):
+def acquire_exam(work, stage, row, pins, native_hub, *, ledger=None):
     folder = stage / "studies" / row["study_id"]
     folder.mkdir(exist_ok=True, mode=0o700)
+    if ledger is not None and (folder / "receipt.json").is_file():
+        saved = read_json(folder / "receipt.json")
+        require(saved["study_id"] == row["study_id"] and saved["report_sha256"] == row["report_sha256"]
+                and set(saved["volumes"]) == {v["id"] for v in row["source_volumes"]}, "Saved acquisition receipt changed")
+        for volume in row["source_volumes"]:
+            identifier = volume["id"]
+            target = folder / (identifier + ".nii.gz")
+            record, source = saved["volumes"][identifier], pins[identifier]
+            require(all(record[k] == v for k, v in source.items()) and record["phase"] == volume["phase"]
+                    and target.stat().st_size == source["bytes"] and sha(target) == source["source_sha256"],
+                    "Saved acquisition bytes, pin or phase changed")
+        return saved
     with httpx.Client(follow_redirects=True, timeout=50) as client:
         inventory = {}
         for volume in row["source_volumes"]:
             identifier = volume["id"]
             pin = pins[identifier]
-            geometry = acquire_volume(work, folder, identifier, pin, client, native_hub)
+            geometry = acquire_volume(work, folder, identifier, pin, client, native_hub, ledger=ledger)
             inventory[identifier] = {**pin, "phase": volume["phase"], "geometry": geometry}
         receipt = {"study_id": row["study_id"], "report_sha256": row["report_sha256"], "volumes": inventory}
         write_json(folder / "receipt.json", receipt)

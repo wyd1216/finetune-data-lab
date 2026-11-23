@@ -2,3 +2,6 @@
 **/*.quarto_ipynb
 
 /_book/
+
+/_rrg_examples.md
+/_assets/rrg-samples/

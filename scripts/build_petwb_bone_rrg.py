@@ -17,17 +17,19 @@ import struct
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from zlib import crc32
 from zipfile import BadZipFile, ZipFile
 
 import httpx
 
-from finetune_data_lab.storage import RunLock, digest, read_json, write_json
+from finetune_data_lab.storage import RunLock, append_event, digest, read_json, write_json
 
 
 NAME = "petwb-bone-rrg-v1"
 IMAGES_RECORD = 18670487
 REPORTS_RECORD = 19649618
 ARCHIVE_SIZE = 39_860_525_050
+ARCHIVE_INDEX_SHA256 = "01e53b69f9e76a7e4cb1f6c2bed96b9662a54813a0136a868d14d237831e11b9"
 LICENSE = "CC-BY-4.0"
 ZENODO = "https://zenodo.org"
 CHUNK = 1 << 20
@@ -50,8 +52,9 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def get_small(url, path, limit, md5=None):
+def get_small(url, path, limit, md5=None, *, offline=False):
     if not path.exists():
+        require(not offline, f"Required source metadata missing from cache: {path.name}")
         with httpx.stream("GET", url, follow_redirects=True, timeout=30) as response:
             response.raise_for_status()
             content = bytearray()
@@ -70,11 +73,11 @@ def get_small(url, path, limit, md5=None):
     return content
 
 
-def catalogs(work):
+def catalogs(work, *, offline=False):
     source = {}
     files = {}
     for record in (IMAGES_RECORD, REPORTS_RECORD):
-        raw = get_small(f"{ZENODO}/api/records/{record}", work / f"{record}.json", 1_000_000)
+        raw = get_small(f"{ZENODO}/api/records/{record}", work / f"{record}.json", 1_000_000, offline=offline)
         doc = json.loads(raw)
         license_id = doc["metadata"]["license"]["id"]
         require(doc["id"] == record and license_id.lower() == LICENSE.lower(), "Unexpected record or license")
@@ -87,11 +90,11 @@ def catalogs(work):
     return source, files
 
 
-def table(work, files, name):
+def table(work, files, name, *, offline=False):
     entry = files[name]
     md5 = entry["checksum"].removeprefix("md5:")
     url = f"{ZENODO}/api/records/{entry['record']}/files/{name}/content"
-    return get_small(url, work / name, entry["size"], md5)
+    return get_small(url, work / name, entry["size"], md5, offline=offline)
 
 
 def read_reports(raw):
@@ -192,24 +195,27 @@ class ZipView(io.RawIOBase):
         return data
 
 
-def archive_index(work):
+def archive_index(work, *, offline=False):
     folder = work / "archive-index"
-    folder.mkdir(exist_ok=True)
+    if not offline:
+        folder.mkdir(exist_ok=True)
     index = {}
     for path in folder.glob("*.bin"):
         start, size = map(int, path.stem.split("-"))
         data = path.read_bytes()
         require(len(data) == size and size <= CHUNK, "Invalid cached central directory range")
         index[start, size] = data
-    with ZipFile(ZipView(index, allow_fetch=True)) as archive:
-        entries = archive.infolist()
+    with ZipFile(ZipView(index, allow_fetch=not offline)) as archive:
+        entries = sorted(archive.infolist(), key=lambda entry: entry.header_offset)
         central_offset = archive.start_dir
+    pin = digest([central_offset, [[e.filename, e.header_offset, e.file_size, e.compress_size, e.compress_type,
+                                    e.CRC, e.flag_bits] for e in entries]])
+    require(pin == ARCHIVE_INDEX_SHA256, "PETWB central directory differs from the frozen source index")
     for (start, size), data in index.items():
         path = folder / f"{start}-{size}.bin"
-        if not path.exists():
+        if not offline and not path.exists():
             path.write_bytes(data)
     by_id = defaultdict(list)
-    entries.sort(key=lambda member: member.header_offset)
     ends = {}
     for entry, next_entry in zip(entries, entries[1:] + [None]):
         ends[entry.filename] = central_offset if next_entry is None else next_entry.header_offset
@@ -221,6 +227,20 @@ def archive_index(work):
     require(all({name for name, _ in group} == {"ct.json", "ct.nii.gz", "pet.json", "pet.nii.gz"}
                 and len(group) == 4 for group in by_id.values()), "Incomplete or duplicate image/sidecar pairs")
     return by_id, ends, index
+
+
+def source_inputs(work, source_cache=None):
+    where = source_cache if source_cache is not None else work
+    offline = source_cache is not None
+    source, files = catalogs(where, offline=offline)
+    require(files["rawdata.zip"]["size"] == ARCHIVE_SIZE, "Source ZIP size changed")
+    reports = read_reports(table(where, files, "report_zh.xlsx", offline=offline))
+    metadata = list(csv.DictReader(io.StringIO(table(where, files, "meta_data.csv", offline=offline).decode("utf-8-sig"))))
+    require(len(reports) == len(metadata) == 490 and set(reports) == {row["Image ID"] for row in metadata},
+            "Report and metadata keys do not match")
+    pairs, ends, index = archive_index(where, offline=offline)
+    require(set(reports) == set(pairs), "Report and ZIP member keys do not match")
+    return source, files, reports, pairs, ends, index
 
 
 def volume_header(path):
@@ -256,20 +276,33 @@ def verify_members(root, receipt, pairs):
     for name, info in files.items():
         path = root / name
         entry = expected[name]
-        require(entry.filename == info["source_member"] and path.stat().st_size == entry.file_size ==
-                info["bytes"] and sha(path) == info["sha256"], "Member SHA256 or size mismatch")
+        require(entry.filename == info["source_member"] and receipt["study_id"] == root.name
+                and info["zip_crc32"] == f"{entry.CRC:08x}" and path.stat().st_size == entry.file_size == info["bytes"],
+                "Cached member does not match source study or directory entry")
+        strong_hash, crc = hashlib.sha256(), 0
+        with path.open("rb") as stream:
+            while block := stream.read(CHUNK):
+                strong_hash.update(block)
+                crc = crc32(block, crc)
+        require(crc == entry.CRC and strong_hash.hexdigest() == info["sha256"], "Member CRC32 or SHA256 mismatch")
     return receipt
+
+
+def study_range(pairs, ends):
+    low = min(entry.header_offset for _, entry in pairs)
+    high = max(ends[entry.filename] for _, entry in pairs)
+    compressed_bytes = sum(entry.compress_size for _, entry in pairs)
+    require(compressed_bytes <= high - low <= compressed_bytes + 4096,
+            "Study files are not a contiguous ZIP range")
+    require(0 <= low < high <= ARCHIVE_SIZE and high - low <= 256 * CHUNK, "Invalid study range")
+    return low, high
 
 
 def fetch_study(study, pairs, ends, index, stage):
     out = stage / "studies" / study
     if out.exists():
         return verify_members(out, read_json(out / "receipt.json"), pairs)
-    low = min(entry.header_offset for _, entry in pairs)
-    high = max(ends[entry.filename] for _, entry in pairs)
-    compressed_bytes = sum(entry.compress_size for _, entry in pairs)
-    require(compressed_bytes <= high - low <= compressed_bytes + 4096,
-            "Study files are not a contiguous ZIP range")
+    low, high = study_range(pairs, ends)
     spool = stage.parent / "ranges" / f"{study}-{low}-{high}.part"
     with spool.open("r+b" if spool.exists() else "w+b") as window:
         for attempt in range(2):
@@ -323,9 +356,11 @@ def quality(findings, impression):
     return "accepted"
 
 
-def deliver(stage, candidates, receipts, failures, source, files, reports, *, version=NAME, parent=None):
-    # Freeze the split over the entire deterministic text-eligible set, before withholding
-    # any download or integrity failures. The source has one patient per examination.
+def original_decisions(reports):
+    return {key: quality(*report) for key, report in reports.items() if BONE.search(report[1])}
+
+
+def frozen_split(candidates, parent=None):
     eligible = sorted((key for key, status in candidates.items() if status == "accepted"),
                       key=lambda key: digest([NAME, key]))
     holdout = len(eligible) // 10
@@ -335,6 +370,86 @@ def deliver(stage, candidates, receipts, failures, source, files, reports, *, ve
         inherited = parent["split"]
         require(set(inherited) <= set(eligible), "Continuation lost an inherited eligible study")
         split = {key: inherited.get(key, "train") for key in eligible}
+    return split
+
+
+def acquisition_plan(candidates, pairs, ends, files, *, parent=None):
+    split = frozen_split(candidates, parent)
+    # Identical .nii.gz members necessarily have equal uncompressed ZIP length and CRC.
+    # A match only requests the other original for SHA-256 verification.
+    signatures = defaultdict(set)
+    spans = {}
+    for study in sorted(candidates):
+        members = pairs[study]
+        low, high = study_range(members, ends)
+        spans[study] = high - low
+        for name, member in members:
+            if name.endswith(".nii.gz"):
+                signatures[name, member.file_size, member.CRC].add(study)
+    peers = defaultdict(set)
+    for group in signatures.values():
+        if len(group) > 1:
+            for accepted in group.intersection(split):
+                peers[accepted].update(group - {accepted})
+    needed = set(split)
+    for group in peers.values():
+        needed.update(group)
+    return {"version": "petwb-metadata-acquisition-1", "report_source": "same_exam_original_report",
+            "cohort": "reported_bone_metastasis", "modalities": ["CT", "PET"], "license": LICENSE,
+            "source_checksums": {key: files[key]["checksum"] for key in ("rawdata.zip", "meta_data.csv", "report_zh.xlsx")},
+            "central_directory_entries_sha256": ARCHIVE_INDEX_SHA256, "paired_source_studies": len(pairs),
+            "text_candidate_studies": len(candidates), "text_decisions_sha256": digest(candidates),
+            "decisions": dict(Counter(candidates.values())), "text_eligible_studies": len(split),
+            "source_patients_text_eligible": len(split), "patient_basis": "publisher one-patient-one-exam design",
+            "frozen_split": split, "scheduled_studies": sorted(needed),
+            "identity_only_studies": sorted(needed - split.keys()),
+            "possible_byte_identity_peers": {key: sorted(value) for key, value in peers.items()},
+            "skipped_before_download": sorted(candidates.keys() - needed),
+            "all_candidate_range_bytes": sum(spans.values()),
+            "scheduled_range_bytes": sum(spans[key] for key in needed),
+            "scheduled_extracted_bytes": sum(entry.file_size for key in needed for _, entry in pairs[key]),
+            "parent_manifest_sha256": parent["manifest_sha256"] if parent else None}
+
+
+def freeze_plan(work, plan):
+    path = work / "download-plan.json"
+    if path.exists():
+        require(read_json(path) == plan, "Frozen PETWB acquisition plan changed")
+    else:
+        write_json(path, plan)
+
+
+def staging_studies(stage, candidates):
+    existing = {p.name for p in (stage / "studies").iterdir()}
+    require(existing <= candidates.keys(), "Unexpected study in PETWB staging directory")
+    return existing
+
+
+def record_yield(work, stage, manifest, newly_queued, started, planned):
+    elapsed = time.monotonic() - started
+    delivered = set()
+    for split in ("train", "validation", "test"):
+        with (stage / f"{split}.jsonl").open(encoding="utf-8") as stream:
+            delivered.update(json.loads(line)["study_id"] for line in stream if line.strip())
+    new = len(delivered.intersection(newly_queued))
+    append_event(work / "yield.jsonl", {
+        "release": manifest["release"], "plan_sha256": manifest["acquisition_plan_sha256"],
+        "planning_seconds": planned - started, "acquisition_and_delivery_seconds": elapsed - (planned - started),
+        "build_seconds": elapsed, "newly_queued_source_exams": len(newly_queued),
+        "delivered_exams": len(delivered), "newly_materialized_eligible_exams": new,
+        "reused_eligible_exams": len(delivered) - new,
+        "newly_materialized_eligible_exams_per_build_hour": 3600 * new / elapsed if newly_queued and elapsed > 0 else None})
+
+
+def deliver(stage, candidates, receipts, failures, source, files, reports, *, version=NAME, parent=None, plan=None):
+    split = frozen_split(candidates, parent)
+    # write_json sorts keys; derive row order from source identities on every replay.
+    eligible = sorted(split, key=lambda key: digest([NAME, key]))
+    unresolved = set()
+    if plan is not None:
+        require(plan["frozen_split"] == split and plan["text_decisions_sha256"] == digest(candidates),
+                "PETWB release differs from its acquisition plan")
+        unresolved = {k for k, peers in plan["possible_byte_identity_peers"].items() if not set(peers) <= receipts.keys()}
     volume_ids = defaultdict(set)
     for key, receipt in receipts.items():
         for filename in ("ct.nii.gz", "pet.nii.gz"):
@@ -344,7 +459,7 @@ def deliver(stage, candidates, receipts, failures, source, files, reports, *, ve
     for partition in ("train", "validation", "test"):
         rows = []
         for key in eligible:
-            if key not in receipts or key in duplicates or split[key] != partition:
+            if key not in receipts or key in duplicates or key in unresolved or split[key] != partition:
                 continue
             findings, impression = reports[key]
             rows.append({"task": "whole_body_fdg_pet_ct_rrg", "study_id": key, "patient_group": key,
@@ -356,7 +471,8 @@ def deliver(stage, candidates, receipts, failures, source, files, reports, *, ve
         (stage / f"{partition}.jsonl").write_text(
             "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
     write_json(stage / "audit.json", {"text_decisions": candidates, "frozen_split": split,
-                                    "downloads_failed": failures, "byte_duplicate_studies": sorted(duplicates)})
+                                    "downloads_failed": failures, "byte_duplicate_studies": sorted(duplicates),
+                                    "unresolved_identity_studies": sorted(unresolved)})
     manifest = {"release": version, "status": "partial", "target_exams": 1000,
                 "primary_bone_tumor_exams": 0, "accepted_bone_metastasis_exams": sum(counts.values()),
                 "counts": dict(counts), "paired_source_rows": len(reports), "candidate_studies": len(candidates),
@@ -375,10 +491,13 @@ def deliver(stage, candidates, receipts, failures, source, files, reports, *, ve
                 "split_manifest_sha256": digest(split),
                 "index_sha256": {f"{name}.jsonl": sha(stage / f"{name}.jsonl") for name in counts}}
     if parent is not None:
-        require(set(parent["split"]) <= set(receipts) - duplicates, "Inherited studies failed download or duplicate checks")
+        require(set(parent["split"]) <= set(receipts) - duplicates - unresolved, "Inherited studies failed download or duplicate checks")
         manifest.update(parent_release=parent["release"], parent_manifest_sha256=parent["manifest_sha256"],
                         net_new_accepted_exams=sum(counts.values()) - len(parent["split"]),
                         split_policy="retain_v1_split_and_assign_new_studies_to_train")
+    if plan is not None:
+        manifest.update(acquisition_policy=plan["version"], acquisition_plan_sha256=digest(plan),
+                        unresolved_identity_studies=len(unresolved))
     write_json(stage / "manifest.json", manifest)
     (stage / "DATA_CARD.md").write_text(
         "# PETWB-REP 骨转移中文报告生成子集\n\n"
@@ -405,39 +524,46 @@ def main():
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--publish", type=Path)
     parser.add_argument("--workers", type=int, default=6, choices=range(1, 17))
+    parser.add_argument("--source-cache", type=Path, help="Use only existing pinned metadata and ZIP directory from this run")
+    parser.add_argument("--plan-only", action="store_true", help="Write the source, split and byte plan before reading any image")
     args = parser.parse_args()
+    if args.plan_only and args.publish:
+        parser.error("--plan-only and --publish cannot be combined")
     with RunLock(args.run):
+        started = time.monotonic()
         if args.publish:
             require(not args.publish.exists(), "Publication path already exists")
         work = args.run
         stage = work / "dataset"
+        source, files, reports, pairs, ends, index = source_inputs(work, args.source_cache)
+        candidates = original_decisions(reports)
+        plan = acquisition_plan(candidates, pairs, ends, files)
+        freeze_plan(work, plan)
+        print(f"Matched {len(reports)} reports, scheduled {len(plan['scheduled_studies'])} of {len(candidates)} "
+              f"candidate studies ({plan['scheduled_range_bytes']} archive bytes before cache).", flush=True)
+        if args.plan_only:
+            return
         (work / "ranges").mkdir(exist_ok=True)
         (stage / "studies").mkdir(parents=True, exist_ok=True)
-        source, files = catalogs(work)
-        require(files["rawdata.zip"]["size"] == ARCHIVE_SIZE, "Source ZIP size changed")
-        reports = read_reports(table(work, files, "report_zh.xlsx"))
-        metadata = list(csv.DictReader(io.StringIO(table(work, files, "meta_data.csv").decode("utf-8-sig"))))
-        require(len(reports) == len(metadata) == len({row["Image ID"] for row in metadata}) == 490 and
-                set(reports) == {row["Image ID"] for row in metadata}, "Report and metadata keys do not match")
-        pairs, ends, index = archive_index(work)
-        require(set(reports) == set(pairs), "Report and ZIP member keys do not match")
-        candidates = {key: quality(*report) for key, report in reports.items() if BONE.search(report[1])}
-        print(f"Matched {len(reports)} reports; {len(candidates)} candidate studies; "
-              f"decisions {dict(Counter(candidates.values()))}", flush=True)
+        cached = staging_studies(stage, candidates)
+        newly_queued = set(plan["scheduled_studies"]) - cached
+        planned = time.monotonic()
         receipts = {}
         failures = {}
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            priority = sorted(candidates, key=lambda key: (candidates[key] != "accepted", digest([NAME, key])))
+            priority = sorted(newly_queued | cached,
+                              key=lambda key: (candidates[key] != "accepted", digest([NAME, key])))
             scheduled = {pool.submit(fetch_study, key, pairs[key], ends, index, stage): key for key in priority}
             for future in as_completed(scheduled):
                 key = scheduled[future]
                 try:
                     receipts[key] = future.result()
-                    print(f"Verified {len(receipts)}/{len(candidates)} studies", flush=True)
+                    print(f"Verified {len(receipts)}/{len(priority)} studies", flush=True)
                 except (OSError, EOFError, ValueError, BadZipFile, httpx.HTTPError) as exc:
                     failures[key] = f"{type(exc).__name__}: {exc}"
                     print(f"Study {key} failed: {failures[key]}", flush=True)
-        manifest = deliver(stage, candidates, receipts, failures, source, files, reports)
+        manifest = deliver(stage, candidates, receipts, failures, source, files, reports, plan=plan)
+        record_yield(work, stage, manifest, newly_queued, started, planned)
         if args.publish:
             require(manifest["accepted_bone_metastasis_exams"] > 0, "No eligible verified examination to publish")
             stage.rename(args.publish)

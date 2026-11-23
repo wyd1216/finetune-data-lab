@@ -1,6 +1,9 @@
 project:
   type: book
   output-dir: _book
+  pre-render: python3 _assets/render_rrg_examples.py
+  resources:
+    - _assets/rrg-samples/*
   post-render: python3 _assets/render_archive.py
 
 book:
@@ -15,7 +18,9 @@ book:
     - task.qmd
     - evidence.qmd
     - pipeline.qmd
-    - recipes.qmd
+    - qa.qmd
+    - rrg.qmd
+    - rrg-datasets.qmd
     - quality.qmd
     - delivery.qmd
     - references.qmd
@@ -37,3 +42,4 @@ execute:
   enabled: false
 filters:
   - _assets/archive-links.lua
+  - _assets/rrg-examples.lua

@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+from time import monotonic
 from zipfile import BadZipFile
 
 import httpx
@@ -48,10 +49,9 @@ def select(reports, parent_decisions):
 
 def existing_studies(parent, stage, pairs, expected):
     by_id = {}
-    for src in sorted((parent / "studies").iterdir()):
-        if src.name not in expected:
-            raise ValueError("Unexpected parent study on disk")
-        target = stage / "studies" / src.name
+    for key in sorted(expected):
+        src = parent / "studies" / key
+        target = stage / "studies" / key
         if not target.exists():
             with tempfile.TemporaryDirectory(dir=stage.parent) as scratch:
                 temp = Path(scratch) / src.name
@@ -70,8 +70,12 @@ def main():
     parser.add_argument("--source-cache", type=Path, required=True)
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--publish", type=Path)
+    parser.add_argument("--plan-only", action="store_true", help="Plan inherited and additional exams using metadata only")
     args = parser.parse_args()
+    if args.plan_only and args.publish:
+        parser.error("--plan-only and --publish cannot be combined")
     with base.RunLock(args.run):
+        started = monotonic()
         work = args.run
         stage = work / "dataset"
         if args.publish:
@@ -88,30 +92,40 @@ def main():
         parent = {"release": base.NAME, "manifest_sha256": parent_sha, "split": parent_audit["frozen_split"]}
         base.require(not parent_audit["downloads_failed"], "Parent has incomplete downloadable studies")
 
-        (work / "ranges").mkdir(exist_ok=True)
-        (stage / "studies").mkdir(parents=True, exist_ok=True)
-        for file in ("18670487.json", "19649618.json", "report_zh.xlsx", "meta_data.csv"):
-            if not (work / file).exists():
-                shutil.copyfile(args.source_cache / file, work / file)
-        if not (work / "archive-index").exists():
-            shutil.copytree(args.source_cache / "archive-index", work / "archive-index")
-        source, files = base.catalogs(work)
+        source, files, reports, pairs, ends, index = base.source_inputs(work, args.source_cache)
         base.require(all(manifest["source_files"][name]["checksum"] == files[name]["checksum"]
                          for name in manifest["source_files"]), "Continuation source versions changed")
-        reports = base.read_reports(base.table(work, files, "report_zh.xlsx"))
-        pairs, ends, index = base.archive_index(work)
         base.require(set(reports) == set(pairs) and len(reports) == manifest["paired_source_rows"],
                      "Unmatched source reports and ZIP entries")
 
         inherited = parent_audit["text_decisions"]
+        base.require(inherited == base.original_decisions(reports), "Parent text decisions differ from pinned reports")
         decisions = select(reports, inherited)
         accepted = [study for study, decision in decisions.items() if decision == "accepted"]
+        all_decisions = {**inherited, **decisions}
+        base.require(base.frozen_split(inherited) == parent["split"], "Parent text decisions and frozen split disagree")
+        plan = base.acquisition_plan(all_decisions, pairs, ends, files, parent=parent)
+        parent_studies = base.staging_studies(args.parent, inherited)
+        base.require(set(parent["split"]) <= parent_studies, "Parent lacks a frozen eligible study")
+        reuse = set(plan["scheduled_studies"]) & parent_studies
+        additions = set(plan["scheduled_studies"]) - reuse
+        plan.update(reuse_from_parent=sorted(reuse), new_source_downloads=sorted(additions),
+                    additional_range_bytes=sum(high - low for low, high in
+                                               (base.study_range(pairs[k], ends) for k in additions)))
+        base.freeze_plan(work, plan)
         base.write_json(work / "selection.json", {"parent_manifest_sha256": parent_sha, "decisions": decisions})
         print(f"New anatomical-site selection: {len(accepted)} eligible of {len(decisions)} matched", flush=True)
+        if args.plan_only:
+            return
+        (work / "ranges").mkdir(exist_ok=True)
+        (stage / "studies").mkdir(parents=True, exist_ok=True)
+        local = base.staging_studies(stage, all_decisions)
+        planned = monotonic()
         failures = {}
         with ThreadPoolExecutor(max_workers=8) as pool:
-            jobs = {pool.submit(base.fetch_study, key, pairs[key], ends, index, stage): key for key in accepted}
-            receipts = existing_studies(args.parent, stage, pairs, inherited)
+            jobs = {pool.submit(base.fetch_study, key, pairs[key], ends, index, stage): key
+                    for key in sorted((additions | local) - reuse)}
+            receipts = existing_studies(args.parent, stage, pairs, reuse)
             for job in as_completed(jobs):
                 key = jobs[job]
                 try:
@@ -120,11 +134,12 @@ def main():
                 except (OSError, EOFError, ValueError, BadZipFile, httpx.HTTPError) as exc:
                     failures[key] = f"{type(exc).__name__}: {exc}"
                     print(f"Pair failed {key}: {failures[key]}", flush=True)
-        result = base.deliver(stage, {**inherited, **decisions}, receipts, failures, source, files, reports,
-                             version=VERSION, parent=parent)
+        result = base.deliver(stage, all_decisions, receipts, failures, source, files, reports,
+                             version=VERSION, parent=parent, plan=plan)
         for split in ("validation", "test"):
             base.require(result["index_sha256"][f"{split}.jsonl"] == manifest["index_sha256"][f"{split}.jsonl"],
                          "Continuation changed a holdout file")
+        base.record_yield(work, stage, result, additions - local, started, planned)
         if args.publish:
             base.require(result["net_new_accepted_exams"] > 0, "No eligible new study to publish")
             stage.rename(args.publish)

@@ -78,6 +78,42 @@ def main(argv=None):
     check.add_argument("--config")
     verify = sub.add_parser("verify", help="Validate hashes, splits, images, and framework files")
     verify.add_argument("dataset", type=Path)
+    rrg = sub.add_parser("rrg", help="Audit report-generation datasets and test preprocessing")
+    rrg_sub = rrg.add_subparsers(dest="rrg_command", required=True)
+    rrg_verify = rrg_sub.add_parser("verify", help="Verify RRG release contents and split integrity")
+    rrg_verify.add_argument("dataset", type=Path)
+    rrg_history = rrg_sub.add_parser("audit-history", help="Check source patient history against local release and dispatch records")
+    rrg_history.add_argument("dataset", type=Path)
+    rrg_history.add_argument("--data-root", type=Path, default=Path("../datasets"))
+    rrg_history.add_argument("--runs", type=Path, default=Path("runs"))
+    rrg_history.add_argument("--output", type=Path)
+    idc = rrg_sub.add_parser("inspect-idc", help="Screen local IDC CT/MR source indexes before downloading images")
+    idc.add_argument("--index", type=Path, required=True)
+    idc.add_argument("--seg-index", type=Path)
+    idc.add_argument("--rtstruct-index", type=Path)
+    idc.add_argument("--collection", action="append", default=[], help="Exact IDC collection ID (repeatable)")
+    idc.add_argument("--collection-contains", action="append", default=[], help="Discover collection IDs by substring")
+    idc.add_argument("--target-label", action="append", required=True, help="Exact source label or ROI name (repeatable)")
+    idc.add_argument("--output", type=Path, help="Save full report including candidate series references")
+    rrg_ct = rrg_sub.add_parser("preflight-ct", help="Exercise real native volume batching and text masks without weights")
+    rrg_ct.add_argument("dataset", type=Path)
+    rrg_ct.add_argument("--tokenizer", type=Path, required=True)
+    rrg_ct.add_argument("--limit", type=int, default=4)
+    rrg_ct.add_argument("--output", type=Path)
+    rrg_medgemma_ct = rrg_sub.add_parser("preflight-medgemma-ct", help="Check ordered CT views with local MedGemma weights")
+    rrg_medgemma_ct.add_argument("dataset", type=Path)
+    rrg_medgemma_ct.add_argument("--model", type=Path, required=True)
+    rrg_medgemma_ct.add_argument("--slices-per-phase", type=int, default=4)
+    rrg_medgemma_ct.add_argument("--max-tokens", type=int, default=8192)
+    rrg_medgemma_ct.add_argument("--device", default="cuda")
+    rrg_medgemma_ct.add_argument("--output", type=Path, required=True)
+    rrg_hme = rrg_sub.add_parser("build-hme-xr", help="Stage or publish the patient-grouped Mendeley HME v5 RRG holdout")
+    rrg_hme.add_argument("--run", type=Path, required=True)
+    rrg_hme.add_argument("--data-root", type=Path, default=Path("../datasets"))
+    rrg_hme.add_argument("--runs", type=Path, default=Path("runs"))
+    hme_action = rrg_hme.add_mutually_exclusive_group()
+    hme_action.add_argument("--download", action="store_true", help="Fetch missing pinned public source objects")
+    hme_action.add_argument("--publish-frameworks", type=Path, help="Publish with full TRL and LLaMA-Factory receipts")
     refine = sub.add_parser("refine-cases", help="Rebuild claim-level QA from a verified, fixed case package; no source downloads")
     refine.add_argument("dataset", type=Path)
     refine.add_argument("--config", default="configs/bone-case-claims.yaml")
@@ -386,6 +422,29 @@ def main(argv=None):
     findings.add_argument("--source-cache", type=Path, default=Path("runs/chestxdet-source-v1"))
     findings.add_argument("--benchmark-manifest", type=Path, default=Path("../datasets/benchmarks/identity-union-v8.json"))
     findings.add_argument("--resume", action="store_true")
+    btxrd_findings = sub.add_parser("build-btxrd-findings", help="Build annotation-guided findings from local BTXRD")
+    btxrd_findings.add_argument("--run-dir", type=Path, required=True)
+    btxrd_findings.add_argument("--index", type=Path, default=Path("../datasets/bone_tumor/curated/btxrd-quality-v1"))
+    btxrd_findings.add_argument("--localization", type=Path,
+                                default=Path("../datasets/bone_tumor/releases/bone-localization-v1"))
+    btxrd_findings.add_argument("--benchmark-manifest", type=Path,
+                                default=Path("../datasets/benchmarks/identity-union-v8.json"))
+    btxrd_findings.add_argument("--resume", action="store_true")
+    btxrd_report = sub.add_parser("build-btxrd-report", help="Add source-bound Impression and reusable labels to BTXRD findings")
+    btxrd_report.add_argument("--parent", type=Path, default=Path("../datasets/bone_tumor/releases/btxrd-findings-v1"))
+    btxrd_report.add_argument("--run-dir", type=Path, required=True)
+    btxrd_report.add_argument("--resume", action="store_true")
+    btxrd_scale = sub.add_parser("build-btxrd-report-1000", help="Build 1,000 BTXRD Findings and Impression pairs with labels")
+    btxrd_scale.add_argument("--run-dir", type=Path, required=True)
+    btxrd_scale.add_argument("--parent", type=Path, default=Path("../datasets/bone_tumor/releases/btxrd-report-v2"))
+    btxrd_scale.add_argument("--index", type=Path, default=Path("../datasets/bone_tumor/curated/btxrd-quality-v1"))
+    btxrd_scale.add_argument("--localization", type=Path, default=Path("../datasets/bone_tumor/releases/bone-localization-v1"))
+    btxrd_scale.add_argument("--benchmark-manifest", type=Path, default=Path("../datasets/benchmarks/identity-union-v8.json"))
+    btxrd_scale.add_argument("--resume", action="store_true")
+    btxrd_expansion = sub.add_parser("build-btxrd-report-3000", help="Expand BTXRD reports with positive and source-control images")
+    btxrd_expansion.add_argument("--run-dir", type=Path, required=True)
+    btxrd_expansion.add_argument("--parent", type=Path, default=Path("../datasets/bone_tumor/releases/btxrd-report-scale1000-v1"))
+    btxrd_expansion.add_argument("--corpus", type=Path, default=Path("../datasets/bone_tumor/prepared/btxrd-v1"))
     demo = sub.add_parser("demo", help="Offline synthetic fixture exercise; no actual AI calls")
     demo.add_argument("--run-dir", type=Path)
     discover = sub.add_parser("discover", help="Run only real public source discovery/collection")
@@ -404,9 +463,78 @@ def main(argv=None):
             result = build_findings(arguments.run_dir, arguments.source_cache, arguments.benchmark_manifest,
                                     resume=arguments.resume)
             code = 2 if any(c.get("budget_missing") or c.get("error") for c in result["llm_conditions"].values()) else 0
+        elif arguments.command == "build-btxrd-findings":
+            from .btxrd_findings import build as build_btxrd_findings
+            result = build_btxrd_findings(arguments.index, arguments.localization, arguments.benchmark_manifest,
+                                          arguments.run_dir, resume=arguments.resume)
+            code = 0 if result["status"] == "complete" else 2
+        elif arguments.command == "build-btxrd-report":
+            from .btxrd_report import build as build_btxrd_report
+            result = build_btxrd_report(arguments.parent, arguments.run_dir, resume=arguments.resume)
+            code = 0
+        elif arguments.command == "build-btxrd-report-1000":
+            from .btxrd_report_scale import build as build_btxrd_scale
+            result = build_btxrd_scale(arguments.index, arguments.localization, arguments.benchmark_manifest,
+                                       arguments.parent, arguments.run_dir, resume=arguments.resume)
+            code = 0 if result["status"] == "complete" else 2
+        elif arguments.command == "build-btxrd-report-3000":
+            from .btxrd_report_expansion import build as build_expansion
+            result = build_expansion(arguments.parent, arguments.corpus, arguments.run_dir)
+            code = 0
         elif arguments.command == "verify":
             from .export import verify_export
             result = verify_export(arguments.dataset)
+            code = 0
+        elif arguments.command == "rrg":
+            if arguments.rrg_command == "verify":
+                from .rrg import verify_report_release
+                result = verify_report_release(arguments.dataset)
+            elif arguments.rrg_command == "audit-history":
+                from .rrg_history import audit
+                result = audit(arguments.dataset, arguments.data_root, arguments.runs, arguments.output)
+            elif arguments.rrg_command == "inspect-idc":
+                from .rrg_idc import inspect_sources
+                result = inspect_sources(arguments.index, arguments.collection, arguments.target_label,
+                                         seg_index=arguments.seg_index, rtstruct_index=arguments.rtstruct_index,
+                                         collection_contains=arguments.collection_contains)
+                if arguments.output:
+                    inputs = (arguments.index, arguments.seg_index, arguments.rtstruct_index)
+                    if any(p and p.resolve() == arguments.output.resolve() for p in inputs):
+                        raise ValueError("Write the IDC report outside its input files")
+                    write_json(arguments.output, result)
+                result = result | {"collections": {c: {k: v for k, v in info.items() if k != "candidate_pairs"}
+                                                   for c, info in result["collections"].items()}}
+            elif arguments.rrg_command == "preflight-medgemma-ct":
+                from .rrg_medgemma import preflight
+                try:
+                    result = preflight(arguments.dataset, arguments.model, slices_per_phase=arguments.slices_per_phase,
+                                       max_tokens=arguments.max_tokens, device=arguments.device)
+                except ImportError as exc:
+                    raise ValueError("MedGemma CT preflight needs local Transformers, PyTorch and nibabel") from exc
+                write_json(arguments.output, result)
+            elif arguments.rrg_command == "build-hme-xr":
+                from .rrg_hme import acquire, build, publish, read_source
+                from .storage import RunLock
+
+                run = arguments.run
+                with RunLock(run):
+                    if arguments.publish_frameworks:
+                        result = publish(run, arguments.data_root, arguments.publish_frameworks, runs_root=arguments.runs)
+                    else:
+                        plan = read_source(run, download=arguments.download)
+                        if arguments.download:
+                            acquire(run, plan)
+                        result = build(run, arguments.data_root, plan, runs_root=arguments.runs)
+            else:
+                from .rrg_volume import preflight
+                try:
+                    from transformers import AutoTokenizer
+                    tokenizer = AutoTokenizer.from_pretrained(str(arguments.tokenizer), local_files_only=True)
+                    result = preflight(arguments.dataset, tokenizer, limit=arguments.limit)
+                except ImportError as exc:
+                    raise ValueError("CT preflight needs an offline environment with Transformers, PyTorch and nibabel") from exc
+                if arguments.output:
+                    write_json(arguments.output, result)
             code = 0
         elif arguments.command == "refine-cases":
             from .refinement import refine_case_package

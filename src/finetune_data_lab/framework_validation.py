@@ -152,7 +152,7 @@ def _check_order(batch) -> None:
         raise ValueError("multi-image order was changed")
 
 
-def _trl_check(package: Path, processor, limit: int, max_length=None, offset: int = 0):
+def _trl_batches(package: Path, processor, max_length=None):
     from datasets import Image as DatasetImage, Sequence, load_dataset
     from trl.trainer.sft_trainer import DataCollatorForVisionLanguageModeling
 
@@ -162,7 +162,15 @@ def _trl_check(package: Path, processor, limit: int, max_length=None, offset: in
     data = data.map(lambda row: {"images": [str(package / item) for item in row["images"]]},
                     keep_in_memory=True, load_from_cache_file=False)
     data = data.cast_column("images", Sequence(DatasetImage()))
-    rows = [data[i] for i in range(offset, min(len(data), offset + limit))]
+    collator = DataCollatorForVisionLanguageModeling(processor=processor, max_length=max_length,
+                                                    completion_only_loss=True)
+    def collate(limit, offset=0):
+        rows = [data[i] for i in range(offset, min(len(data), offset + limit))]
+        return _trl_batch(rows, processor, collator)
+    return collate
+
+
+def _trl_batch(rows, processor, collator):
     expected = []
     for row in rows:
         prompt = processor.apply_chat_template(row["prompt"], tokenize=False, add_generation_prompt=True)
@@ -175,19 +183,21 @@ def _trl_check(package: Path, processor, limit: int, max_length=None, offset: in
         answer_ids = processor(text=[full[len(prompt):]], return_tensors="pt",
                                add_special_tokens=False)["input_ids"][0].tolist()
         expected.append((prompt_ids, answer_ids))
-    collator = DataCollatorForVisionLanguageModeling(processor=processor, max_length=max_length,
-                                                    completion_only_loss=True)
     batch = collator(copy.deepcopy(rows))
     return batch, expected, sum(len(row["images"]) for row in rows)
 
 
-def _factory_check(package: Path, processor, limit: int, scratch: Path, cutoff_len=131072, offset: int = 0):
+def _trl_check(package: Path, processor, limit: int, max_length=None, offset: int = 0):
+    return _trl_batches(package, processor, max_length)(limit, offset)
+
+
+def _factory_batches(package: Path, processor, limit: int, scratch: Path, cutoff_len=131072):
     from llamafactory.data import get_dataset, get_template_and_fix_tokenizer, SFTDataCollatorWith4DAttentionMask
     from llamafactory.hparams import ModelArguments, DataArguments
     from transformers import Seq2SeqTrainingArguments
 
     data_args = DataArguments(dataset="medical_vqa_train", dataset_dir=str(package), media_dir=str(package),
-                              template="gemma3", cutoff_len=cutoff_len, max_samples=offset + limit,
+                              template="gemma3", cutoff_len=cutoff_len, max_samples=limit,
                               overwrite_cache=True, preprocessing_num_workers=None, train_on_prompt=False)
     model_args = ModelArguments(model_name_or_path="local-processor-only", cache_dir=str(scratch / "hf"))
     training_args = Seq2SeqTrainingArguments(output_dir=str(scratch / "unused-trainer-output"),
@@ -196,11 +206,21 @@ def _factory_check(package: Path, processor, limit: int, scratch: Path, cutoff_l
     template = get_template_and_fix_tokenizer(processor.tokenizer, data_args)
     data = get_dataset(template, model_args, data_args, training_args, "sft", processor.tokenizer,
                        processor)["train_dataset"]
-    rows = [data[i] for i in range(offset, len(data))]
     raw = [json.loads(line) for line in (package / "llamafactory/train.jsonl").read_text().splitlines()
-           if line.strip()][offset:offset + limit]
-    if len(rows) != len(raw):
+           if line.strip()][:limit]
+    if len(data) != len(raw):
         raise ValueError("LLaMA-Factory loader dropped or duplicated examples")
+    collator = SFTDataCollatorWith4DAttentionMask(tokenizer=processor.tokenizer, processor=processor,
+                                                 template=template, model=None, padding=True,
+                                                 label_pad_token_id=-100)
+    def collate(limit, offset=0):
+        stop = min(len(data), offset + limit)
+        rows = [data[i] for i in range(offset, stop)]
+        return _factory_batch(rows, raw[offset:stop], package, processor, template, collator)
+    return collate
+
+
+def _factory_batch(rows, raw, package, processor, template, collator):
     expected = []
     for row in raw:
         messages = [{"role": {"human": "user", "gpt": "assistant"}[turn["from"]],
@@ -211,34 +231,58 @@ def _factory_check(package: Path, processor, limit: int, scratch: Path, cutoff_l
         if len(turns) != 1 or template.efficient_eos:
             raise ValueError("validation requires the current single-turn Gemma3 export")
         expected.append(turns[0])
-    collator = SFTDataCollatorWith4DAttentionMask(tokenizer=processor.tokenizer, processor=processor,
-                                                 template=template, model=None, padding=True,
-                                                 label_pad_token_id=-100)
     batch = collator(copy.deepcopy(rows))
     return batch, expected, sum(len(row["images"]) for row in raw)
 
 
+def _factory_check(package: Path, processor, limit: int, scratch: Path, cutoff_len=131072, offset: int = 0):
+    return _factory_batches(package, processor, offset + limit, scratch, cutoff_len)(limit, offset)
+
+
+def _prepare_batches(framework, package, processor, limit, scratch):
+    if framework == "trl":
+        return _trl_batches(package, processor)
+    if framework == "llamafactory":
+        return _factory_batches(package, processor, limit, scratch)
+    raise ValueError(f"Unknown preprocessing framework: {framework}")
+
+
 def _batched_real_export(checker, package, processor, max_samples, batch_size,
                          localization_cases=None, localization_profile=None,
-                         detection_cases=None, detection_profile=None, *, framework):
+                         detection_cases=None, detection_profile=None, *, framework, findings_cases=None,
+                         adapter_scratch=None, start_index=0):
     """Collate bounded original-order ranges with one profile for all selected rows.
 
-    Each range uses the actual framework loader, processor and collator. Factory
-    may preprocess a prefix again, but only the requested range is collated.
+    Scaled RRG shards prepare one real loader view and collate the requested ranges.
     No image tensors from completed batches are retained in the aggregate.
     """
     adapter = package / framework / "train.jsonl"
     raw_rows = [json.loads(line) for line in adapter.read_text().splitlines() if line.strip()]
-    selected = raw_rows[:max_samples]
+    selected = raw_rows[start_index:start_index + max_samples]
     if not selected:
         raise ValueError("cannot batch an empty training selection")
     cases = detection_cases if detection_cases is not None else localization_cases
     if cases is not None and len(cases) != len(selected):
         raise ValueError("framework cases do not cover the complete selected adapter range")
+    if findings_cases is not None and len(findings_cases) != len(selected):
+        raise ValueError("findings cases do not cover the complete selected adapter range")
+    if adapter_scratch is not None:
+        # Only this worker's selected shard enters the loader, in export order.
+        view = adapter_scratch / "selection"
+        (view / framework).mkdir(parents=True)
+        (view / "dataset_info.json").write_bytes((package / "dataset_info.json").read_bytes())
+        with (view / framework / "train.jsonl").open("w", encoding="utf-8") as stream:
+            for row in selected:
+                images = [str((package / image).absolute()) for image in row["images"]]
+                stream.write(json.dumps(row | {"images": images}, ensure_ascii=False) + "\n")
+        collate = _prepare_batches(framework, view, processor, len(selected), adapter_scratch)
     batches = []
     for start in range(0, len(selected), batch_size):
         stop = min(start + batch_size, len(selected))
-        original = checker(package, processor, stop - start, offset=start)
+        if adapter_scratch is None:
+            original = checker(package, processor, stop - start, offset=start_index + start)
+        else:
+            original = collate(stop - start, offset=start)
         result = _check_batch(original[0], original[1], processor, original[2])
         if (result["samples"] != stop - start
                 or result["images"] != sum(len(row["images"]) for row in selected[start:stop])):
@@ -251,11 +295,32 @@ def _batched_real_export(checker, package, processor, max_samples, batch_size,
             from .detection_framework import validate_detection_batch
             result["source_detection"] = validate_detection_batch(
                 original[0], processor, detection_cases[start:stop], detection_profile)
+        if findings_cases is not None:
+            from .localization_framework import reference_pixels, validate_pixel_identity
+            for case, pixels in zip(findings_cases[start:stop], original[0]["pixel_values"], strict=True):
+                validate_pixel_identity(pixels, reference_pixels(case["image_path"], processor.image_processor))
+            result["whole_image_pixel_checks"] = stop - start
         batches.append({"start": start, "stop": stop, "range_convention": "zero-based half-open",
             "adapter_rows_sha256": hashlib.sha256(json.dumps(selected[start:stop], sort_keys=True,
                 separators=(",", ":"), ensure_ascii=False).encode()).hexdigest(), **result})
         del original
-    return _merge_real_batches(batches, len(selected), batch_size, cases)
+    report = _merge_real_batches(batches, len(selected), batch_size, cases)
+    if findings_cases is not None:
+        report["whole_image_pixel_checks"] = sum(b["whole_image_pixel_checks"] for b in batches)
+    return report
+
+
+def _findings_cases(package, framework, limit, start_index=0):
+    from .localization_framework import _contained, _rows
+
+    evidence = {r["image"]: r["image_identity"] for r in _rows(package / "evidence.jsonl") if r["status"] == "eligible"}
+    cases = []
+    for row in _rows(package / framework / "train.jsonl")[start_index:start_index + limit]:
+        image, = row["images"]
+        info = evidence[image]
+        cases.append({"image_path": _contained(package, image),
+                      "geometry": {"original_size": {"width": info["width"], "height": info["height"]}}})
+    return cases
 
 
 def _merge_real_batches(batches, selected_count, batch_size, cases=None):
@@ -306,7 +371,7 @@ def _merge_real_batches(batches, selected_count, batch_size, cases=None):
 
 
 def run_worker(framework: str, package: Path, processor_path: Path, max_samples: int, scratch: Path,
-               batch_size: int | None = None) -> dict:
+               batch_size: int | None = None, start_index: int = 0) -> dict:
     import torch
 
     if batch_size is not None and (type(batch_size) is not int or batch_size < 1):
@@ -319,6 +384,9 @@ def run_worker(framework: str, package: Path, processor_path: Path, max_samples:
     localization_profile = None
     detection_cases = None
     detection_profile = None
+    findings_cases = None
+    findings_profile = None
+    adapter_scratch = None
     if manifest.get("schema_version") == 6:
         from .localization_framework import load_localization_cases, configure_localization_profile
         if manifest.get("metadata", {}).get("supervision_mode") != "source_localization":
@@ -331,12 +399,23 @@ def run_worker(framework: str, package: Path, processor_path: Path, max_samples:
             raise ValueError("schema 7 requires source-detection acceptance")
         detection_cases = load_detection_cases(package, framework, max_samples)
         detection_profile = configure_detection_profile(processor, detection_cases)
+    elif manifest.get("schema_version") in {"btxrd-annotation-findings-1", "btxrd-annotation-report-1",
+                                            "btxrd-annotation-report-1000-1", "btxrd-annotation-report-3000-1"}:
+        from .localization_framework import configure_localization_profile
+        findings_cases = _findings_cases(package, framework, max_samples, start_index)
+        findings_profile = configure_localization_profile(processor, findings_cases)
+        batch_size = batch_size or 8
+        if manifest["schema_version"] in {"btxrd-annotation-report-1000-1", "btxrd-annotation-report-3000-1"}:
+            adapter_scratch = scratch / "adapter-batches"
+    if start_index < 0 or (start_index and adapter_scratch is None):
+        raise ValueError("Nonzero start index requires a supported scaled findings package")
     fixtures = _synthetic_package(scratch / "synthetic-only")
     checker = _trl_check if framework == "trl" else lambda p, proc, n, **kw: _factory_check(
         p, proc, n, scratch, **kw)
     if batch_size is not None:
         original_result = _batched_real_export(checker, package, processor, max_samples, batch_size,
-            localization_cases, localization_profile, detection_cases, detection_profile, framework=framework)
+            localization_cases, localization_profile, detection_cases, detection_profile, framework=framework,
+            findings_cases=findings_cases, adapter_scratch=adapter_scratch, start_index=start_index)
     else:
         original = checker(package, processor, max_samples)
         original_result = _check_batch(original[0], original[1], processor, original[2])
@@ -365,6 +444,8 @@ def run_worker(framework: str, package: Path, processor_path: Path, max_samples:
     else:
         raise ValueError("unsafe truncation was not detected")
     hashes = _processor_hashes(processor_path)
+    if findings_profile is not None:
+        original_result["whole_image_profile"] = findings_profile
     return {"status": "passed", "framework": framework, "versions": _versions(),
             "processor": {"path": str(processor_path), "snapshot_revision": processor_path.name,
                           "configuration_sha256": hashes, "pan_and_scan": False},
@@ -392,17 +473,31 @@ def validate_frameworks(package_root: Path, processor_path: Path, output: Path,
         raise ValueError("local processor snapshot does not exist")
     verify_export(package_root)
     output.mkdir(parents=True, exist_ok=True)
-    results = {}
     started = time.monotonic()
-    for framework, interpreter in (("trl", trl_python), ("llamafactory", llamafactory_python)):
-        report = output / f"{framework}.json"
+    manifest = json.loads((package_root / "manifest.json").read_text())
+    schema = manifest.get("schema_version")
+    frameworks = (("trl", trl_python), ("llamafactory", llamafactory_python))
+    sharded = schema == "btxrd-annotation-report-3000-1"
+    count = min(max_samples, manifest["counts"]["train"]) if sharded else max_samples
+    if sharded and count < 1:
+        raise ValueError("Empty BTXRD training split")
+    width = (count + 3) // 4 if sharded else count
+    jobs = [(framework, interpreter, start, min(width, count - start))
+            for framework, interpreter in frameworks for start in range(0, count, width)]
+
+    def run_framework(job):
+        framework, interpreter, offset, limit = job
+        name = f"{framework}-{offset:05d}" if sharded else framework
+        report = output / f"{name}.json"
         # Each invocation uses a fresh result file, so a stale successful run can
         # never hide a worker timeout, startup failure or dependency failure.
         report.unlink(missing_ok=True)
         with tempfile.TemporaryDirectory(prefix=f"{framework}-preprocess-") as temp:
             command = [str(interpreter or sys.executable), "-m", "finetune_data_lab.framework_validation", "--worker", framework,
                        "--package", str(package_root), "--processor", str(processor_path),
-                       "--output", str(report), "--scratch", temp, "--max-samples", str(max_samples)]
+                       "--output", str(report), "--scratch", temp, "--max-samples", str(limit)]
+            if offset:
+                command.extend(("--start-index", str(offset)))
             if batch_size is not None:
                 command.extend(("--batch-size", str(batch_size)))
             env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]),
@@ -413,7 +508,7 @@ def validate_frameworks(package_root: Path, processor_path: Path, output: Path,
             try:
                 completed = subprocess.run(command, env=env, capture_output=True, text=True,
                                            timeout=timeout, check=False)
-                (output / f"{framework}.log").write_text(completed.stdout + completed.stderr)
+                (output / f"{name}.log").write_text(completed.stdout + completed.stderr)
                 if report.exists():
                     value = json.loads(report.read_text())
                 else:
@@ -425,7 +520,38 @@ def validate_frameworks(package_root: Path, processor_path: Path, output: Path,
                 value = {"status": "failed", "reason": str(exc)}
             value["interpreter"] = str(interpreter or sys.executable)
             _write(report, value)
-            results[framework] = value
+        return (framework, offset), value
+
+    if sharded or schema == "btxrd-annotation-report-1000-1":
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=len(jobs)) as workers:
+            parts = dict(workers.map(run_framework, jobs))
+    else:
+        parts = dict(map(run_framework, jobs))
+    results = {}
+    for framework, _ in frameworks:
+        if not sharded:
+            results[framework] = parts[framework, 0]
+            continue
+        shards = [(start, limit, parts[name, start]) for name, _, start, limit in jobs if name == framework]
+        failures = [{"start": start, "limit": limit, "reason": value.get("reason", "worker failed")}
+                    for start, limit, value in shards if value["status"] != "passed"]
+        if failures:
+            results[framework] = {"status": "failed", "failed_ranges": failures}
+            continue
+        batches = []
+        for start, limit, value in shards:
+            real = value["real_export"]
+            if real["samples"] != limit or real["whole_image_pixel_checks"] != limit:
+                raise ValueError("Scaled worker omitted expected rows or image checks")
+            batches.extend(dict(b, start=b["start"] + start, stop=b["stop"] + start) for b in real["batches"])
+        real = _merge_real_batches(batches, count, batch_size or 8)
+        real.update(whole_image_pixel_checks=sum(b["whole_image_pixel_checks"] for b in batches),
+                    shard_ranges=[{"start": start, "stop": start + limit} for start, limit, _ in shards],
+                    whole_image_profiles=[value["real_export"]["whole_image_profile"] for _, _, value in shards])
+        results[framework] = shards[0][2] | {"real_export": real}
+        _write(output / f"{framework}.json", results[framework])
     result = {"status": "passed" if all(v["status"] == "passed" for v in results.values()) else "partial",
               "package": str(package_root), "frameworks": results, "elapsed_seconds": time.monotonic() - started,
               "package_manifest_sha256": hashlib.sha256((package_root / "manifest.json").read_bytes()).hexdigest(),
@@ -445,12 +571,13 @@ def main(argv=None) -> int:
     parser.add_argument("--batch-size", type=int)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--worker", choices=("trl", "llamafactory"))
+    parser.add_argument("--start-index", type=int, default=0)
     parser.add_argument("--scratch", type=Path)
     args = parser.parse_args(argv)
     if args.worker:
         try:
             result = run_worker(args.worker, args.package, args.processor, args.max_samples, args.scratch,
-                                batch_size=args.batch_size)
+                                batch_size=args.batch_size, start_index=args.start_index)
         except Exception as exc:
             import traceback
             traceback.print_exc()

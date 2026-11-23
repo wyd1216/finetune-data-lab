@@ -6,12 +6,10 @@ Workers deliberately avoid importing the orchestration environment's pydantic.
 from __future__ import annotations
 
 import argparse
-import copy
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,7 +28,7 @@ def _write(p, value):
 def worker(framework, package, processor_path, scratch, batch_size):
     import torch
     from PIL import Image
-    from .framework_validation import (_load_processor, _trl_check, _factory_check, _check_batch,
+    from .framework_validation import (_load_processor, _prepare_batches, _trl_check, _factory_check, _check_batch,
         _synthetic_package, _check_order, _versions, _processor_hashes)
     from .localization_framework import configure_localization_profile, reference_pixels, validate_pixel_identity
 
@@ -39,18 +37,21 @@ def worker(framework, package, processor_path, scratch, batch_size):
     rows = _rows(package / "accepted.jsonl")
     if not rows:
         raise ValueError("No actual diagnosis records to preprocess")
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+    package = package.resolve()
     view = scratch / "all-splits-loader-only"
     view.mkdir(parents=True)
-    (view / "images").mkdir()
+    image_paths = {}
     profile_cases = []
     for row in rows:
         for relative in row["images"]:
-            source = package / relative
-            if not source.resolve().is_relative_to(package.resolve()):
+            if relative in image_paths:
+                continue
+            source = (package / relative).resolve()
+            if Path(relative).is_absolute() or not source.is_relative_to(package):
                 raise ValueError("Framework image escaped package")
-            destination = view / relative
-            if not destination.exists():
-                shutil.copyfile(source, destination)
+            image_paths[relative] = str(source)
             with Image.open(source) as image:
                 if image.getexif().get(274) not in (None, 1):
                     raise ValueError("Unvalidated EXIF transform in diagnosis image")
@@ -58,23 +59,33 @@ def worker(framework, package, processor_path, scratch, batch_size):
             profile_cases.append({"geometry": {"original_size": {"width": width, "height": height}}})
     profile = configure_localization_profile(processor, profile_cases)
     profile["task_profile"] = "case-diagnosis-full-image-1"
-    for name in ("trl", "llamafactory"):
-        (view / name).mkdir()
-        # Preserve exactly the package's split order and each split's row order.
-        originals = [v for split in ("train", "validation", "test") for v in _rows(package / name / (split + ".jsonl"))]
-        selected = [r for split in ("train", "validation", "test") for r in rows if r["split"] == split]
-        if len(originals) != len(selected):
-            raise ValueError("Framework split/view count differs")
-        (view / name / "train.jsonl").write_text("".join(json.dumps(v, ensure_ascii=False) + "\n" for v in originals))
+    selected = []
+    (view / framework).mkdir()
+    # Pair each adapter row within its original split before rebasing image paths.
+    with (view / framework / "train.jsonl").open("w", encoding="utf-8") as stream:
+        for split in ("train", "validation", "test"):
+            originals = _rows(package / framework / (split + ".jsonl"))
+            part = [r for r in rows if r["split"] == split]
+            if len(originals) != len(part):
+                raise ValueError("Framework split/view count differs")
+            for adapter, row in zip(originals, part, strict=True):
+                if adapter["images"] != row["images"]:
+                    raise ValueError("Framework image order differs from accepted record")
+                images = [image_paths[relative] for relative in row["images"]]
+                stream.write(json.dumps(adapter | {"images": images}, ensure_ascii=False) + "\n")
+            selected.extend(part)
+    if len(selected) != len(rows):
+        raise ValueError("Unrecognized split in accepted records")
     _write(view / "dataset_info.json", {"medical_vqa_train": {
         "file_name": "llamafactory/train.jsonl", "formatting": "sharegpt",
         "columns": {"messages": "conversations", "images": "images"},
         "tags": {"role_tag": "from", "content_tag": "value", "user_tag": "human", "assistant_tag": "gpt"}}})
     checker = _trl_check if framework == "trl" else lambda p, proc, n, **kw: _factory_check(p, proc, n, scratch, **kw)
+    collate = _prepare_batches(framework, view, processor, len(selected), scratch)
     batches, supervised_tokens = [], 0
     for start in range(0, len(selected), batch_size):
         part = selected[start:start + batch_size]
-        batch, expected, image_count = checker(view, processor, len(part), offset=start)
+        batch, expected, image_count = collate(len(part), offset=start)
         checked = _check_batch(batch, expected, processor, image_count)
         paths = [package / p for r in part for p in r["images"]]
         if checked["samples"] != len(part) or checked["images"] != len(paths):
@@ -82,10 +93,11 @@ def worker(framework, package, processor_path, scratch, batch_size):
         pixels = batch["pixel_values"].detach().cpu().numpy()
         if len(pixels) != len(paths):
             raise ValueError("Image tensor order/count differs")
-        image_checks = [dict(image_sha256=_sha(path), **validate_pixel_identity(actual,
+        image_hashes = {path: _sha(path) for path in dict.fromkeys(paths)}
+        image_checks = [dict(image_sha256=image_hashes[path], **validate_pixel_identity(actual,
             reference_pixels(path, processor.image_processor))) for actual, path in zip(pixels, paths, strict=True)]
         per_row = [{"sample_id": r["id"], "case_id": r["case_id"], "original_split": r["split"],
-                    "input_view": r["input_view"], "image_sha256": [_sha(package / p) for p in r["images"]],
+                    "input_view": r["input_view"], "image_sha256": [image_hashes[package / p] for p in r["images"]],
                     "answer_tokens": len(expected[i][1])} for i, r in enumerate(part)]
         supervised_tokens += sum(r["answer_tokens"] for r in per_row)
         batches.append({"start": start, "stop": start + len(part), **checked,

@@ -146,6 +146,32 @@ def test_batched_real_export_uses_every_original_row_once_with_short_final_batch
     assert "pixel_values_shape" not in result
 
 
+def test_scaled_rrg_prepares_only_the_selected_shard_once(tmp_path, monkeypatch):
+    adapter = tmp_path / "trl/train.jsonl"
+    adapter.parent.mkdir()
+    (tmp_path / "dataset_info.json").write_text("{}")
+    rows = [{"images": [f"{i}.png"], "prompt": str(i)} for i in range(9)]
+    adapter.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    loaded, ranges = [], []
+
+    def prepare(framework, view, processor, count, scratch):
+        actual = [json.loads(line) for line in (view / framework / "train.jsonl").read_text().splitlines()]
+        loaded.append(actual)
+        assert count == len(actual) == 5
+        def collate(limit, offset):
+            ranges.append((offset, limit))
+            return (offset, offset + limit), [], limit
+        return collate
+
+    monkeypatch.setattr(fv, "_prepare_batches", prepare)
+    monkeypatch.setattr(fv, "_check_batch", lambda batch, *args: _batch_report(*batch))
+    report = fv._batched_real_export(None, tmp_path, None, 5, 2, framework="trl",
+                                    adapter_scratch=tmp_path / "scratch", start_index=3)
+    assert loaded == [[row | {"images": [str(tmp_path / row["images"][0])]} for row in rows[3:8]]]
+    assert ranges == [(0, 2), (2, 2), (4, 1)]
+    assert report["samples"] == 5 and report["all_selected_rows_covered"]
+
+
 def test_batched_real_export_honors_selection_limit_and_propagates_late_failure(tmp_path, monkeypatch):
     path = tmp_path / "trl" / "train.jsonl"
     path.parent.mkdir()
@@ -305,3 +331,10 @@ def test_factory_checker_offset_keeps_raw_and_real_loader_rows_aligned(tmp_path,
     assert seen == [2, 3]
     assert expected == [([2], [99]), ([3], [99])] and images == 2
     assert arguments[0].max_samples == 4
+    arguments.clear()
+    seen.clear()
+    collate = fv._prepare_batches("llamafactory", tmp_path, SimpleNamespace(tokenizer=None), 5, tmp_path)
+    assert collate(2, offset=2)[1] == [([2], [99]), ([3], [99])]
+    assert collate(1, offset=4)[1] == [([4], [99])]
+    assert seen == [2, 3, 4]
+    assert [arg.max_samples for arg in arguments if hasattr(arg, "max_samples")] == [5]
