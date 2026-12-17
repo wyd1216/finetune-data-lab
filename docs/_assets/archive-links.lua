@@ -7,6 +7,11 @@ function Link(link)
 
   local path, suffix = target:match("^([^?#]*)(.*)$")
   local in_archive = os.getenv("HANDBOOK_ARCHIVE")
+  -- The rendered chapter is one level deeper than its Quarto source.
+  if not in_archive and (path:match("^%.%./%.%./datasets/") or path:match("^%.%./runs/rrg%-")) then
+    link.target = "../" .. target
+    return link
+  end
   if path:match("^archive/") or (in_archive and not path:match("^%.%./%.%./")) then
     link.target = path:gsub("%.md$", ".html") .. suffix
     return link

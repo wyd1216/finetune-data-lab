@@ -29,61 +29,25 @@ RRG（放射学报告生成）将影像和任务指令配成训练输入，目�
 
 首批 100 张胸片产出 90 条合格样本，全部通过 TRL 和 LLaMA-Factory 的真实预处理。空标注缺少可写的阳性事实。患者侧别、病变严重度和物理尺寸需要相应的独立字段或测量依据。轮廓跨区描述的是标注对象，评估病变的实际范围仍需要独立医学证据。[样本筛选、句子核验与框架结果](archive/recipes/ANNOTATION_FINDINGS.md)
 
-## BTXRD 骨肿瘤 X 光试产
+## 骨肿瘤及相关骨病变的版本选择
 
-`build-btxrd-findings` 复用本地原始图像、质量索引和单病灶定位筛选。从 1,485 张候选图中固定抽取 100 张，覆盖骨肉瘤 40 张、其他来源恶性 20 张、良性 40 张。训练输入为原始整图和统一指令。来源分型用于抽样和追溯，生成事实限于骨病灶、框中心所在分区和轮廓覆盖的分区。
+先从[共享骨肿瘤 RRG 数据说明](../../datasets/bone_tumor/rrg.html)核对版本、划分、计数单位和许可。共享目录保存冻结包，`runs/` 保存构建过程和验收证据。
 
-本批 7 种事实组合共调用 Codex 7 次，使用 213,470 tokens。2 组逐句核验通过，支撑 38 条训练记录。其余 5 组覆盖 62 张图，使用按同一事实生成的模板。保守的语法校验会隔离一些意思相近的表达。100 条训练记录共有 7 种目标文本，覆盖整图病灶位置描述。两套框架共分别通过 13 批全量预处理，逐图验证了 896×896 整幅缩放、监督边界和无截断。离线恢复复验 238 个文件，内容及修改时间一致。患者与检查数量未知，全部图像作为训练用途。 [数据卡](../../datasets/bone_tumor/releases/btxrd-findings-v1/DATA_CARD.md) · [验收回执](../../datasets/bone_tumor/releases/btxrd-findings-v1.validation.json)
+**新建 BTXRD 训练视图时须排除已预留的 320 张校准图。** 使用 [XR v3](archive/sources/BONE_RRG_ACQUISITION.md#xr-v3) 的可用图像名单。旧版中的 `train` 标记记录当时的划分，不能据此将整包或历史定向组直接用于新训练。
 
-从项目根目录运行：
+| 用途 | 版本与使用边界 |
+|:---|:---|
+| X 光小框与多问法实验 | [XR v3 本地候选](archive/sources/BONE_RRG_ACQUISITION.md#xr-v3)沿用 v2 标注，预留校准图。合成报告给一个中心格，全部区域另供定位监督。 |
+| X 光多区域研究 | [XR-RRG v2](../../datasets/bone_tumor/releases/btxrd-xr-rrg-v2/DATA_CARD.md)使用唯一配对的框与轮廓。保留多区域报告且排除校准图的模板抽样见[构建记录](archive/sources/BONE_RRG_ACQUISITION.md#xr-v2)。 |
+| X 光基线 | [BTXRD 3,000 张主包](../../datasets/bone_tumor/releases/btxrd-report-scale3000-v1/DATA_CARD.md)同时包含来源阳性和目标阴性。定向抽样视图取自主包，不能累加。患者和检查身份未知。 |
+| X 光评估 | HME v5 用于外生骨疣征象，[公开扩展验证](../../datasets/benchmarks/bone-xr-public-development-v1/DATA_CARD.md)按来源分别统计。GRAZ 用于儿童腕部回归，部分病例有开发曝光历史。测试分区保持冻结。 |
+| 三维训练与评估 | CancerVerse CT 研究训练包和 PETWB-REP v2 按各自许可与划分使用。三维评估合集 v2 已包含 PETWB 的留出检查。DOLCHID、骨髓瘤和脊柱骨转移评估包分别使用。所有评估专用资产及衍生物均排除在训练之外。 |
 
-```bash
-.venv/bin/finetune-data build-btxrd-findings --run-dir runs/btxrd-findings-v1
-.venv/bin/finetune-data build-btxrd-findings --run-dir runs/btxrd-findings-v1 --resume
-.venv/bin/finetune-data verify ../datasets/bone_tumor/releases/btxrd-findings-v1
-```
+### BTXRD 历史试产与标签
 
-### 同批图像的 Findings、Impression 和结构化标签
+[100 张 Findings](../../datasets/bone_tumor/releases/btxrd-findings-v1/DATA_CARD.md)用于验证标注到文本的转换，[同批报告 v2](../../datasets/bone_tumor/releases/btxrd-report-v2/DATA_CARD.md)补齐 Impression 和结构化标签，[千张报告](../../datasets/bone_tumor/releases/btxrd-report-scale1000-v1/DATA_CARD.md)扩展阳性覆盖。后续版本继承早期图像。各版重叠，不能拼接为独立训练集。[首批验收回执](../../datasets/bone_tumor/releases/btxrd-findings-v1.validation.json) · [试产记录与来源调查](archive/sources/BONE_RRG_ACQUISITION.md)
 
-`build-btxrd-report` 在同一批 100 张 X 光片上补齐英文 Findings 与 Impression。默认报告由原试产的 Findings 和根据标注框中心汇总的简短 Impression 组成。两节作为训练目标，输入仍为图像和固定指令。
-
-`labels.jsonl` 按 `source_id` 与报告配对，可复用投照、图像级解剖、身体区域、病灶原始及归一化框、轮廓、来源分型和来源参考印象。图像级解剖标签描述影像覆盖，病灶所属解剖、患者侧别、实际尺寸、侵犯、病理分级和病灶总数缺少可靠依据时使用 `null`。原始字段与标注出处保存在同一记录。 [报告数据卡](../../datasets/bone_tumor/releases/btxrd-report-v2/DATA_CARD.md)
-
-```bash
-.venv/bin/finetune-data build-btxrd-report --run-dir runs/btxrd-report-v2
-.venv/bin/finetune-data verify ../datasets/bone_tumor/releases/btxrd-report-v2
-```
-
-### BTXRD 千张报告与标签
-
-`build-btxrd-report-1000` 从既有质量与定位门禁通过的 1,485 张图中，以固定种子保留全部 297 张合格的来源恶性图，再选取 703 张良性图。千张包包含 v2 的全部 100 张，净增 900 张，覆盖全部 9 个源病种。BTXRD 没有可靠的患者与检查身份，这批图均用于训练。
-
-Findings 根据源表中的投照、身体区域和影像覆盖范围补充描述。Impression 使用投照和标注框中心的纵横图像分区，共形成 27 种表述。344 张图的轮廓覆盖支持在 Findings 中补充跨区描述。全部 1,000 条结构化记录包含原标注框、轮廓、轮廓边界和图像内面积占比，并保留带来源归属的诊断参考印象。图像内左右方向标明为 `image-left` 或 `image-right`，患者侧别及实际病灶尺寸继续保留为缺失。 [千张数据卡](../../datasets/bone_tumor/releases/btxrd-report-scale1000-v1/DATA_CARD.md)
-
-```bash
-.venv/bin/finetune-data build-btxrd-report-1000 --run-dir runs/btxrd-report-scale1000-v1
-.venv/bin/finetune-data verify ../datasets/bone_tumor/releases/btxrd-report-scale1000-v1
-```
-
-### 三千张训练图和独立三维评估
-
-`build-btxrd-report-3000` 在千张包基础上增加 485 张阳性和 1,515 张来源对照，共 3,000 张原始 X 光片。对照需要明确的来源正常分类、全套骨肿瘤旗标为零、全源唯一像素身份及有效图像。所有报告采用 Findings 与 Impression，保留相应来源标签和坐标。模型训练数据中的阴性描述仅指该图的目标骨肿瘤。全部 3,000 行通过 TRL 和 LLaMA-Factory 的整图、监督边界和无截断检查。 [训练数据卡](../../datasets/bone_tumor/releases/btxrd-report-scale3000-v1/DATA_CARD.md) · [训练验收](../../datasets/bone_tumor/releases/btxrd-report-scale3000-v1.validation.json)
-
-三维评估包 v2 覆盖 27 位来源患者的 27 次检查，验证 12 次、测试 15 次。原分区继承的 12 次 CancerVerse 椎体血管瘤 CT 和 10 次 PETWB-REP 骨转移 PET/CT 全部保留。本轮新增 5 次有现检证据的 CancerVerse 骨转移 CT，验证新增 1 次、测试新增 4 次。CT 的 Findings 来自同次报告可定位的片段，Impression 根据该片段归纳。PET/CT 保留原中文报告章节。37 个完整体文件已通过摘要与配对复验，三维框架实际预处理待验收。 [v2 数据卡](../../datasets/benchmarks/bone-rrg-3d-holdout-v2/DATA_CARD.md) · [v2 验收](../../datasets/benchmarks/bone-rrg-3d-holdout-v2.validation.json)
-
-PETWB-REP 骨转移配对包另有 57 次完整 PET/CT 列入训练分区，尚待三维预处理验收。其余 10 次已计入上述评估包。BTXRD 批次的统计单位为原始 X 光图，患者与检查数未知。
-
-DOLCHID CBCT 评估包已发布，覆盖 24 位来源患者，验证和测试各 12 例。每个分区含 8 例成釉细胞瘤和 4 例牙源性囊肿。每例保留完整 CBCT 和三维掩码，并提供病灶掩码面积最大的轴位切片、标注合成的英文 Findings 与 Impression，以及结构化标签。全量复验通过，包括原件完整性、影像与掩码空间对齐、报告重算和患者划分。 [DOLCHID 数据卡](../../datasets/benchmarks/dolchid-rrg-cbct-holdout-v1/DATA_CARD.md) · [验收回执](../../datasets/benchmarks/dolchid-rrg-cbct-holdout-v1.validation.json)
-
-Spinal-Multiple-Myeloma-SEG 骨髓瘤 CT 评估扩展版覆盖 67 位来源患者，每人一次检查。验证集 34 例，测试集 33 例。扩展版沿用冻结的分区，原样继承首版 24 例，新增验证 22 例、测试 21 例。每例包含完整发布 CT、对齐的三维病灶掩码、标注合成的英文 Findings 与 Impression，以及逐病灶结构化标签。全量复验已从原始 DICOM 重算并比对 CT、掩码、报告与标签。骨髓瘤单独统计，三维框架预处理待验收。 [数据卡](../../datasets/benchmarks/myeloma-rrg-holdout-v2/DATA_CARD.md) · [验收回执](../../datasets/benchmarks/myeloma-rrg-holdout-v2.validation.json)
-
-Spine-Mets-CT-SEG 脊柱骨转移评估收录 37 位来源患者，每人一套完整 CT。验证集 16 例，含 14 例标注阳性和 2 例来源对照。测试集 21 例，含 17 例标注阳性和 4 例来源对照。报告以临床表中的椎体节段和溶骨性、成骨性或混合性标签生成 Findings 与 Impression。原始 SEG 为整椎体分割，阳性例另附对齐到 CT 的受累椎体掩码。对照范围限于来源记录明确未观察到的椎体病灶。两位已用于开发的患者在分区前排除，三维框架预处理待验收。[数据卡](../../datasets/benchmarks/spine-mets-rrg-holdout-v1/DATA_CARD.md) · [验收回执](../../datasets/benchmarks/spine-mets-rrg-holdout-v1.validation.json) · [TCIA 数据说明](https://www.cancerimagingarchive.net/collection/spine-mets-ct-seg/)
-
-GRAZPEDWRI-DX 平片征象评估已发布。72 位患者各保留一次儿童腕部检查，共 146 张平片。验证和测试各 36 例，每个分区各有 12 例骨病灶、12 例骨异常和 12 例骨折标注病例。由作者征象标注生成 Findings 与 Impression，保留原始坐标与图序。全量源数据复验与 TRL、LLaMA-Factory 实际预处理通过。原发骨肿瘤平片独立评估的公开患者来源仍待补齐。[数据卡](../../datasets/benchmarks/graz-wrist-rrg-holdout-v1/DATA_CARD.md) · [验收回执](../../datasets/benchmarks/graz-wrist-rrg-holdout-v1.validation.json)
-
-HME v5 补充儿童骨性突起的患者级 X 光留出评估。沿用发布方验证和测试划分，隔离了跨分区的同一位对照患者的两张图，以及 CSV 病灶计数和 COCO 框不符的四张图。验证集为 22 张、12 位患者，测试集为 10 张、7 位患者。两个分区分别包含 11／5 张外生骨疣阳性图和 11／5 张来源对照图。Findings 与 Impression 来自作者部位及框标注，结构化标签保存原始来源和 BBox。检查 ID 未发布，规模以图像和患者分别报告。该评估覆盖外生骨疣征象，原发恶性骨肿瘤和完整原始报告生成仍缺少同等公开参考。[作者发布](https://doi.org/10.17632/w659rhr75s.5) · [数据卡](../../datasets/benchmarks/hme-xr-rrg-holdout-v1/DATA_CARD.md) · [验收回执](../../datasets/benchmarks/hme-xr-rrg-holdout-v1.validation.json)
-
-常规 CT 本地研究训练包由 CancerVerse 同次报告与 CT 构建，交付 122 位来源患者的 122 次检查、127 个完整体文件。包括 55 例椎体血管瘤、45 例骨转移、20 例来源未观察到骨转移的对照，以及软骨肉瘤来源病例和内生软骨瘤各 1 例。所有训练目标限定为有原文证据的本次 CT 骨所见与印象，发布者报告全文另存。已验证图文配对、NIfTI、期相顺序和冻结患者排除。现有 MedGemma 处理器的原生三维输入探测因体数据通道维度不受支持而失败，三维训练预处理尚待接入。[数据卡](../../datasets/bone_tumor/releases/bone-rrg-ct-training-research-v1/DATA_CARD.md) · [验收回执](../../datasets/bone_tumor/releases/bone-rrg-ct-training-research-v1.validation.json)
+报告与 `labels.jsonl` 按 `source_id` 配对。训练输入只含原图和指令，来源分型、病灶框、轮廓与诊断参考单独保留。图像内左右位置不能推断患者侧别，来源对照只支持对目标病灶的否定。标注驱动的对照须核验明确阴性依据、图文配对、唯一像素身份和训练监督边界。
 
 ### 扩量前的来源、隔离与预处理检查
 
@@ -106,10 +70,56 @@ finetune-data rrg preflight-medgemma-ct ../datasets/bone_tumor/releases/bone-rrg
 .venv/bin/finetune-data rrg verify ../datasets/benchmarks/hme-xr-rrg-holdout-v1
 ```
 
+### 只读复验、恢复副本与重新构建
+
+从数据工程项目根目录运行。复验直接读取共享包，无需恢复运行副本。两版三维合集适用同一验证脚本。DOLCHID 的 `--verify` 需在装有 nibabel、NumPy、Pillow 和 httpx 的环境中执行。
+
 ```bash
-.venv/bin/finetune-data build-btxrd-report-3000 --run-dir runs/btxrd-report-scale3000-v1
 .venv/bin/finetune-data verify ../datasets/bone_tumor/releases/btxrd-report-scale3000-v1
-.venv/bin/python scripts/build_bone_rrg_3d_holdout.py --run runs/bone-rrg-3d-holdout-v2 --extend-metastasis
 .venv/bin/python scripts/build_bone_rrg_3d_holdout.py --run ../datasets/benchmarks/bone-rrg-3d-holdout-v2 --verify
-.venv/bin/python scripts/build_dolchid_rrg_holdout.py --run runs/dolchid-rrg-cbct-holdout-v1 --workers 24 --range-streams 3
+```
+
+历史验收日志中的 `runs/<版本>/dataset` 指向当时的构建副本。需要恢复时，先核对共享索引、验收回执和 manifest 摘要。BTXRD 四版从 `../datasets/bone_tumor/releases/` 恢复，三维合集 v1、v2 和 DOLCHID 从 `../datasets/benchmarks/` 恢复。只在原运行未被占用、目标不存在时复制，保留同级的绑定、选择记录和日志。以下示例恢复主包并逐字节比对。
+
+```bash
+(
+  set -eu
+  version=btxrd-report-scale3000-v1
+  src="../datasets/bone_tumor/releases/$version"
+  dest="runs/$version/dataset"
+  test -d "runs/$version" && test ! -L "runs/$version" || exit 1
+  exec 9<"runs/$version/.run.lock"
+  flock -n 9
+  mkdir -m 700 "$dest"
+  cp -a "$src/." "$dest/"
+  diff -qr "$src" "$dest"
+  .venv/bin/finetune-data verify "$dest"
+)
+```
+
+重新构建请使用新的运行目录。下面两条路径都读取本地冻结来源。早期 `build-btxrd-findings` 在缺少缓存时会发起模型调用，复查历史结果请直接验证发布包。只有绑定、来源和检查点均匹配的未完成任务才使用对应的续跑入口。
+
+```bash
+.venv/bin/finetune-data build-btxrd-report-3000 --run-dir "$(mktemp -d runs/btxrd-rebuild.XXXXXXXX)"
+.venv/bin/python scripts/build_bone_rrg_3d_holdout.py --run "$(mktemp -d runs/rrg-3d-rebuild.XXXXXXXX)" --extend-metastasis
+```
+
+### 离线复现 CT 评估划分
+
+采集脚本不加 `--download` 时只生成或核对选择清单。对照原运行的 `selection.json` 时使用新目录，保留原来的索引路径和摘要。
+
+| 来源 | 入口与索引 |
+|:---|:---|
+| Spine-Mets | `scripts/acquire_spine_mets_rrg_holdout.py` 默认读取 v1 冻结的序列和 SEG 索引。可用 `--index` 和 `--seg-index` 显式指定两份 Parquet 文件。清单会记录绝对路径，换路径后应另开运行目录。 |
+| 骨髓瘤 | `scripts/acquire_myeloma_rrg_holdout.py` 新建时同时传入 `--index` 和 `--seg-links`。扩展到 v2 时再用 `--extend-from` 指向 v1 发布包。两份索引都省略时读取已有选择清单。 |
+
+骨髓瘤的 `--seg-links` 使用专门提取的序列关联表，Spine-Mets 的 `--seg-index` 使用 IDC SEG 索引。两种文件不能互换。下例复现 Spine-Mets 的下载前划分，结果包含后续可能被空间核验隔离的候选。
+
+```bash
+(
+  set -eu
+  run=$(mktemp -d runs/rrg-spine-check.XXXXXXXX)
+  .venv/bin/python scripts/acquire_spine_mets_rrg_holdout.py --run "$run"
+  cmp "$run/selection.json" runs/spine-mets-rrg-holdout-v1/selection.json
+)
 ```

@@ -149,7 +149,7 @@ def index(data_root, run_root, *, excluding=None):
     # Use explicit schema families, preserving old read-only package identities.
     prefixes = ("bone-rrg-3d-holdout-", "myeloma-rrg-holdout-", "spine-mets-rrg-holdout-",
                 "dolchid-rrg-cbct-holdout-", "graz-wrist-rrg-holdout-", "bone-rrg-ct-training-research-",
-                "hme-xr-rrg-holdout-")
+                "hme-xr-rrg-holdout-", "bone-xr-public-development-")
     for item in read_json(catalog)["assets"]:
         relative = Path(item["path"])
         if not relative.name.startswith(prefixes):

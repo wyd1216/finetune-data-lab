@@ -1,0 +1,258 @@
+"""Deterministic XR v3 candidate and independent replay from the verified XR v2 evidence."""
+
+import hashlib
+import json
+import random
+import shutil
+from collections import Counter
+from pathlib import Path
+
+from .rrg import (
+    asset,
+    export_visual_report,
+    file_sha,
+    jsonl,
+    require,
+    rows,
+    verify_report_release,
+)
+from .storage import read_json, write_json
+
+PROJECT = Path(__file__).resolve().parents[2]
+SHARED = PROJECT.parent / "datasets"
+RELEASES = SHARED / "bone_tumor/releases"
+PARENT = RELEASES / "btxrd-xr-rrg-v2"
+SAMPLE = RELEASES / "btxrd-rrg-priority-xr-v1"
+UNION = SHARED / "benchmarks/identity-union-v8.json"
+NAME = "btxrd-xr-rrg-v3"
+OUT = PROJECT / "runs" / NAME
+PINS = {
+    "parent": "78de91e444b0fd4fb0a53d71a54c75aadbdb4bf93024892a1098b1e427b76adb",
+    "sampling": "ca2eeaf021112205a735c65ff019e8bc4e8cdb8280f2d841a30270568cc0df3c",
+    "identity_v8": "34be87bd3c586105f28603b1fc6ce6b7fabe944156d6128cff9520969136e9a6",
+    "reserved_ids": "0dbcb5843e78036b4b491d2ede4de8af9f82b0f1318e38ab86ccf4a7c8bad207",
+}
+SEED = 42
+PROMPTS = (
+    "Write English Findings and Impression. Assess the target bone lesion on this X-ray. If visible, give one center by image row and column.",
+    "Give a concise report of this radiograph under Findings and Impression. Locate one visible target bone lesion using the image thirds.",
+    "Does this X-ray show a focal bone lesion? State your assessment in Findings and Impression. If present, give a center row and column.",
+    "Assess this image for the target bone tumor and localize it when seen. Use separate Findings and Impression headings.",
+    "Use an upper, middle or lower row and an image-left, central or image-right column to place one visible bone lesion. Write Findings and Impression including lesion status.",
+    "Name one grid location when a focal bone lesion is seen. Report target presence or absence on this X-ray in Findings and Impression.",
+    "Describe the image-relative position of one target if present. Give brief English Findings and Impression on whether a bone lesion is visible.",
+    "Use image thirds to localize one visible lesion. Assess the target bone tumor in a short radiographic report with Findings and Impression.",
+    "State whether a focal bone lesion is present, absent or uncertain. Provide English Findings and Impression with one image-relative center when visible.",
+    "Is there a visible target bone lesion? Give short English Findings and Impression and, if positive, place one center on a three-by-three grid.",
+    "Read this radiograph. Include Findings and Impression on the target bone tumor and a grid location if a lesion is visible.",
+    "In separate Findings and Impression sections, describe focal bone lesion status on this film. If applicable, give a single lesion center within the image.",
+    "Report a row and column for a target lesion when it can be seen. Indicate whether a bone lesion is visible, absent or indeterminate in Findings and Impression.",
+    "For this X-ray, give the status of the target bone lesion. Use English Findings and Impression and include one center using image thirds if present.",
+    "Check for a focal bone lesion, including small foci. Use Findings and Impression, with one image row and column for a visible target.",
+    "Which image third contains the center of a visible target, vertically and horizontally? Write Findings and Impression on the presence of a focal bone lesion.",
+)
+
+
+def reservations(evidence, sample):
+    """Reconstruct the previous auxiliary calibration partition without reading any predictions."""
+    rng = random.Random(SEED)
+    rng.sample([i for i, r in enumerate(sample) if r["positive"]], 64)
+    additions = rng.sample([r["source_id"] for r in evidence if len(r["regions"]) > 1], 64)
+    used = set(additions) | {r["id"] for r in sample}
+    rng = random.Random(SEED)
+    held = set()
+    for positive in (False, True):
+        held.update(rng.sample([r["source_id"] for r in evidence
+                                if r["source_id"] not in used and r["target_present"] is positive], 160))
+    pin = hashlib.sha256(json.dumps(sorted(held), separators=(",", ":")).encode()).hexdigest()
+    require(len(held) == 320 and pin == PINS["reserved_ids"], "Calibration reservation changed")
+    return held
+
+
+def stratum(e):
+    regions = e["regions"]
+    if not regions:
+        return "control"
+    areas = [r["box_area_fraction"] for r in regions]
+    if len(areas) == 1:
+        return "small" if areas[0] < .01 else "large"
+    if max(areas) < .01:
+        return "multi_small"
+    return "multi_mixed" if min(areas) < .01 else "multi_large"
+
+
+def focus(e):
+    """One explicitly requested center in prose, every region retained for the detector."""
+    require(e["target_present"] == bool(e["regions"]), "Conflicting status and geometry")
+    if not e["regions"]:
+        require(e["source_class"] == "normal", "Unsupported control")
+        return None
+    return min(range(len(e["regions"])), key=lambda j: (e["regions"][j]["box_area_fraction"], j))
+
+
+def record(e, prompt_index):
+    j = focus(e)
+    if j is None:
+        findings = "No target bone tumor is visible."
+        impression = "No target bone tumor identified."
+    else:
+        row, col = e["regions"][j]["cell"]
+        findings = f"A focal bone lesion is visible in the {row} row and {col} column."
+        impression = "Focal bone lesion present."
+    return {"source_id": e["source_id"], "image": e["image"], "images": [e["image"]],
+            "image_sha256": e["image_identity"]["sha256"], "instruction": PROMPTS[prompt_index],
+            "report": f"Findings: {findings}\nImpression: {impression}", "findings": findings,
+            "impression": impression, "report_source": "synthetic_source_annotation", "split": "train"}
+
+
+def choose(pool, sample):
+    """Keep every control and 144 positive slots. Only the remaining 112 positives change."""
+    rng = random.Random(SEED)
+    same = [r["id"] for r in sample]
+    original = set(same)
+    require(len(original) == len(same) == 512 and original <= pool.keys(), "Unbound control cohort")
+    slots = {key: [i for i, sid in enumerate(same) if stratum(pool[sid]) == key]
+             for key in ("small", "large", "control")}
+    require([len(v) for v in slots.values()] == [127, 129, 256], "Reference strata changed")
+    keep = {k: rng.sample(slots[k], n) for k, n in (("small", 96), ("large", 48), ("control", 256))}
+    replacements = sorted(set(range(512)) - {i for v in keep.values() for i in v})
+    rng.shuffle(replacements)
+    selected = same.copy()
+    for k, n in (("small", 48), ("multi_small", 32), ("multi_mixed", 32)):
+        candidates = [sid for sid in pool if sid not in original and stratum(pool[sid]) == k]
+        # Prefer coverage beyond the central grid cell, with a reproducible tie-break.
+        rng.shuffle(candidates)
+        candidates.sort(key=lambda sid: tuple(pool[sid]["regions"][focus(pool[sid])]["cell"]) == ("middle", "central"))
+        require(len(candidates) >= n, "Insufficient candidates")
+        for sid in candidates[:n]:
+            selected[replacements.pop()] = sid
+    require(not replacements and len(set(selected)) == 512, "Repeated or missing replacement")
+    allocation = {}
+    for k in ("control", "small", "large", "multi_small", "multi_mixed"):
+        indices = [i for i, sid in enumerate(selected) if stratum(pool[sid]) == k]
+        rng.shuffle(indices)
+        for n, i in enumerate(indices):
+            allocation[selected[i]] = allocation[same[i]] = n % len(PROMPTS)
+    for positive in (False, True):
+        counts = Counter(allocation[sid] for sid in allocation if pool[sid]["target_present"] is positive)
+        remaining = [sid for sid in pool if sid not in allocation and pool[sid]["target_present"] is positive]
+        rng.shuffle(remaining)
+        for sid in remaining:
+            index = min(range(len(PROMPTS)), key=lambda i: (counts[i], i))
+            allocation[sid] = index
+            counts[index] += 1
+        require(max(counts.values()) - min(counts.values()) <= 1, "Imbalanced full training prompts")
+    for ids in (same, selected):
+        counts = Counter((allocation[sid], pool[sid]["target_present"]) for sid in ids)
+        require(len(counts) == 32 and set(counts.values()) == {16}, "Prompt leaks training class")
+    return {"v3_same": same, "v3": selected}, allocation
+
+
+def summary(group):
+    pos = [r for r in group if r["regions"]]
+    return {"images": len(group), "positive": len(pos), "controls": len(group) - len(pos),
+            "regions": sum(len(r["regions"]) for r in pos),
+            "small_regions": sum(b["box_area_fraction"] < .01 for r in pos for b in r["regions"]),
+            "strata": dict(Counter(map(stratum, group))),
+            "noncentral_focus": sum(tuple(r["regions"][focus(r)]["cell"]) != ("middle", "central") for r in pos)}
+
+
+def derive():
+    require(verify_report_release(PARENT)["manifest_sha256"] == PINS["parent"]
+            and file_sha(SAMPLE / "manifest.json") == PINS["sampling"]
+            and file_sha(UNION) == PINS["identity_v8"], "Wrong source or identity manifest")
+    parent = read_json(PARENT / "manifest.json")
+    require(parent["source_pins"]["identity_v8"] == PINS["identity_v8"], "Parent exclusion version changed")
+    recipe = read_json(SAMPLE / "manifest.json")
+    path = asset(SAMPLE, "random.jsonl")
+    require(file_sha(path) == recipe["files"]["random.jsonl"] and recipe["split"] == "train", "Sampling pin changed")
+    sample, evidence = rows(path), rows(PARENT / "evidence.jsonl")
+    held = reservations(evidence, sample)
+    union = read_json(UNION)
+    excluded = {r.get(k) for field in ("images", "raw_images", "undecodable_images")
+                for r in union[field] for k in ("sha256", "pixel_sha256") if r.get(k)}
+    pool = {}
+    for e in evidence:
+        info = e["image_identity"]
+        require(e["status"] == "eligible" and e["source_group"] == parent["source_group"]
+                and not {info["sha256"], info["pixel_sha256"]} & excluded, "Blocked or unrelated image")
+        if e["source_id"] not in held:
+            pool[e["source_id"]] = dict(e, focus_index=focus(e), stratum=stratum(e))
+    require(len(pool) == len({e["image_identity"]["pixel_sha256"] for e in pool.values()}) == 2868,
+            "Changed eligible image count")
+    for r in sample:
+        e = pool[r["id"]]
+        require(r["split"] == "train" and r["image_sha256"] == e["image_identity"]["sha256"]
+                and r["positive"] == e["target_present"], "Sample binding changed")
+    views, prompts = choose(pool, sample)
+    targets = {sid: record(e, prompts[sid]) for sid, e in pool.items()}
+    summary_data = {"full": summary(list(pool.values())), "reserved": len(held),
+                    **{k: summary([pool[i] for i in v]) for k, v in views.items()}}
+    details = {"schema_version": NAME, "source_pins": PINS, "source_group": parent["source_group"],
+               "source_manifest_sha256": parent["source_manifest_sha256"], "evaluation_pins": parent["evaluation_pins"],
+               "status": "partial", "license": parent["license"], "seed": SEED, "patient_count": None,
+               "counts": {"train": len(pool), "validation": 0, "test": 0}, "prompt_count": len(PROMPTS),
+               "small_area_upper_exclusive": .01, "medical_validation": False, "builder_sha256": file_sha(Path(__file__))}
+    return targets, pool, views, summary_data, details
+
+
+CARD = """# BTXRD XR-RRG v3 · local candidate · partial
+
+Derived from the [BTXRD authors' original release](https://doi.org/10.6084/m9.figshare.27865398.v1), CC BY 4.0.
+The v2 parent shares these images. Never concatenate versions or training views.
+There are 2,868 train-only radiographs after excluding 320 previously reserved images.
+Patient and examination identities are unknown. The source remains in one partition.
+The original eligibility, pairing and near-duplicate exclusions are inherited from the pinned v2 release.
+
+One synthetic English report per radiograph. A control excludes the target tumor only.
+When multiple annotations exist, the prose names the center of the smallest source rectangle.
+All rectangles and contours remain in evidence.jsonl for auxiliary supervision.
+An annotation need not represent a distinct clinical lesion. Small means rectangle area strictly below
+1% of image area, without an implication about physical size. No patient-side laterality is inferred.
+Use only train.jsonl from the chosen framework as model input. Evidence contains privileged labels.
+views.json contains ordered 512-image selections for the matched and enriched experiments.
+Neither selection is an independent dataset. There is no independent clinical validation.
+"""
+
+
+def payload(targets, pool, views, summary_data):
+    data = {"accepted.jsonl": jsonl(targets.values()), "evidence.jsonl": jsonl(pool.values()),
+            "dataset_info.json": asset(PARENT, "dataset_info.json").read_text(), "DATA_CARD.md": CARD}
+    for name, value in (("views", views), ("summary", summary_data)):
+        data[f"{name}.json"] = json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    for fw in ("trl", "llamafactory"):
+        data[f"{fw}/train.jsonl"] = jsonl(export_visual_report(r, fw) for r in targets.values())
+        for split in ("validation", "test"):
+            data[f"{fw}/{split}.jsonl"] = ""
+    return {k: value.encode() for k, value in data.items()}
+
+
+def materialize(root, *, verify_only):
+    """Check expected bytes against upstream evidence, including every adapter and media path."""
+    targets, pool, views, stats, details = derive()
+    files = {}
+    for key, blob in payload(targets, pool, views, stats).items():
+        if not verify_only:
+            (root / key).parent.mkdir(parents=True, exist_ok=True)
+            (root / key).write_bytes(blob)
+        files[key] = hashlib.sha256(blob).hexdigest()
+    for r in targets.values():
+        key = r["image"]
+        if not verify_only:
+            (root / key).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(asset(PARENT, key), root / key)
+        files[key] = r["image_sha256"]
+    manifest = {**details, "files": files}
+    if not verify_only:
+        write_json(root / "manifest.json", manifest)
+    actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() or p.is_symlink()}
+    require(actual == set(files) | {"manifest.json"} and not (root / "manifest.json").is_symlink()
+            and read_json(root / "manifest.json") == manifest, "Unexpected v3 package contents")
+    for name, pin in files.items():
+        path = asset(root, name)
+        require(not path.is_symlink() and file_sha(path) == pin, f"XR v3 replay differs for {name}")
+    return {"manifest_sha256": file_sha(root / "manifest.json"), "counts": details["counts"], "summary": stats}
+
+
+def verify(root):
+    return materialize(Path(root), verify_only=True)

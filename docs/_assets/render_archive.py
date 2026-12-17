@@ -26,7 +26,7 @@ def main():
         destination = output / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run([
-            cli, "pandoc", "--from=gfm", "--to=html5", "--standalone",
+            cli, "pandoc", "--from=gfm+attributes", "--to=html5", "--standalone",
             "--template", str(assets / "archive-page.html"), "--lua-filter", str(assets / "archive-links.lua"),
             "--metadata", "pagetitle=" + article.read_text(encoding="utf-8").splitlines()[0].lstrip("# "),
             "--output", str(destination), str(article),

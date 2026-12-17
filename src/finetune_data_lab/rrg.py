@@ -50,8 +50,23 @@ def export_visual_report(record, framework):
 
 def verify_report_release(root):
     """Check package integrity independently of the source-specific evidence replay."""
-    root = Path(root)
+    root = Path(root).resolve(strict=True)
     manifest = read_json(root / "manifest.json")
+    schema = manifest.get("schema_version")
+    if schema in {"btxrd-xr-rrg-v2", "btxrd-xr-rrg-v3"}:
+        if schema == "btxrd-xr-rrg-v3":
+            from .btxrd_v3 import verify
+        else:
+            from .btxrd_instances import verify
+        require(not any(p.is_symlink() for p in root.rglob("*")), "Unexpected XR package symlink")
+        result = verify(root)
+        receipt = root.with_suffix(".validation.json")
+        if receipt.exists() or receipt.is_symlink() or root.parent.name == "releases":
+            require(receipt.is_file() and not receipt.is_symlink(), "Missing XR release receipt")
+            acceptance = read_json(receipt)
+            require(acceptance["manifest_sha256"] == result["manifest_sha256"]
+                    and acceptance["splits"] == result["counts"], "XR release pin or counts changed")
+        return {"status": "passed", **result}
     received = read_json(root.with_suffix(".validation.json"))
     require(file_sha(root / "manifest.json") == received["manifest_sha256"], "RRG release pin changed")
     files = {p.relative_to(root).as_posix(): p for p in root.rglob("*") if p.is_file() and p != root / "manifest.json"}
@@ -61,6 +76,11 @@ def verify_report_release(root):
         require(not path.is_symlink() and file_sha(path) == (pin["sha256"] if isinstance(pin, dict) else pin),
                 f"RRG file identity changed: {name}")
     splits = received["splits"]
+    if manifest.get("version", "").startswith("bone-xr-public-development-"):
+        summary = read_json(asset(root, "summary.json"))
+        require(received["scope"] == summary["scope"] == "evaluation_only"
+                and splits == summary["splits"] == {"train": 0, "validation": splits["validation"], "test": 0}
+                and splits["validation"] > 0, "Public XR development data must be validation-only")
     patients, record_ids, exam_ids = {}, set(), set()
     for split, count in splits.items():
         path = root / (split + ".jsonl")

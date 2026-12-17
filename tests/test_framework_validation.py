@@ -66,11 +66,12 @@ def test_invalid_real_batch_shapes_and_labels_fail_closed(case, reason):
         fv.validate_token_rows(**data)
 
 
-def test_worker_failure_cannot_reuse_stale_success(tmp_path, monkeypatch):
+@pytest.mark.parametrize("schema", [None, "btxrd-xr-rrg-v2", "btxrd-xr-rrg-v3"])
+def test_worker_failure_cannot_reuse_stale_success(tmp_path, monkeypatch, schema):
     package, processor, output = [tmp_path / name for name in ("package", "processor", "output")]
     for path in (package, processor, output):
         path.mkdir()
-    (package / "manifest.json").write_text('{}')
+    (package / "manifest.json").write_text(json.dumps({"schema_version": schema, "counts": {"train": 4}}))
     for framework in ("trl", "llamafactory"):
         (output / f"{framework}.json").write_text(json.dumps({"status": "passed"}))
     monkeypatch.setattr("finetune_data_lab.export.verify_export", lambda _: None)
@@ -86,6 +87,8 @@ def test_worker_failure_cannot_reuse_stale_success(tmp_path, monkeypatch):
     result = fv.validate_frameworks(package, processor, output)
     assert result["status"] == "partial"
     assert all(report["status"] == "failed" for report in result["frameworks"].values())
+    for framework in ("trl", "llamafactory"):
+        assert json.loads((output / f"{framework}.json").read_text())["status"] == "failed"
     assert result["training_started"] is False
 
 

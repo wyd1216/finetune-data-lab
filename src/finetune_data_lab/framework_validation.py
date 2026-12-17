@@ -400,12 +400,14 @@ def run_worker(framework: str, package: Path, processor_path: Path, max_samples:
         detection_cases = load_detection_cases(package, framework, max_samples)
         detection_profile = configure_detection_profile(processor, detection_cases)
     elif manifest.get("schema_version") in {"btxrd-annotation-findings-1", "btxrd-annotation-report-1",
-                                            "btxrd-annotation-report-1000-1", "btxrd-annotation-report-3000-1"}:
+                                            "btxrd-annotation-report-1000-1", "btxrd-annotation-report-3000-1",
+                                            "btxrd-xr-rrg-v2", "btxrd-xr-rrg-v3", "btxrd-xr-ablation-view-1"}:
         from .localization_framework import configure_localization_profile
         findings_cases = _findings_cases(package, framework, max_samples, start_index)
         findings_profile = configure_localization_profile(processor, findings_cases)
         batch_size = batch_size or 8
-        if manifest["schema_version"] in {"btxrd-annotation-report-1000-1", "btxrd-annotation-report-3000-1"}:
+        if manifest["schema_version"] in {"btxrd-annotation-report-1000-1", "btxrd-annotation-report-3000-1",
+                                           "btxrd-xr-rrg-v2", "btxrd-xr-rrg-v3", "btxrd-xr-ablation-view-1"}:
             adapter_scratch = scratch / "adapter-batches"
     if start_index < 0 or (start_index and adapter_scratch is None):
         raise ValueError("Nonzero start index requires a supported scaled findings package")
@@ -477,7 +479,7 @@ def validate_frameworks(package_root: Path, processor_path: Path, output: Path,
     manifest = json.loads((package_root / "manifest.json").read_text())
     schema = manifest.get("schema_version")
     frameworks = (("trl", trl_python), ("llamafactory", llamafactory_python))
-    sharded = schema == "btxrd-annotation-report-3000-1"
+    sharded = schema in {"btxrd-annotation-report-3000-1", "btxrd-xr-rrg-v2", "btxrd-xr-rrg-v3"}
     count = min(max_samples, manifest["counts"]["train"]) if sharded else max_samples
     if sharded and count < 1:
         raise ValueError("Empty BTXRD training split")
@@ -539,6 +541,7 @@ def validate_frameworks(package_root: Path, processor_path: Path, output: Path,
                     for start, limit, value in shards if value["status"] != "passed"]
         if failures:
             results[framework] = {"status": "failed", "failed_ranges": failures}
+            _write(output / f"{framework}.json", results[framework])
             continue
         batches = []
         for start, limit, value in shards:

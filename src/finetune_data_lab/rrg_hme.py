@@ -93,8 +93,9 @@ def source_plan(metadata, directories):
     return paths
 
 
-def acquire(run, plan):
-    ledger = TransferLedger(run / "transfer", plan, max_requests=96, max_bytes=64 * 1024 * 1024)
+def acquire(run, plan, *, source_train=False):
+    max_requests, max_mib = (480, 180) if source_train else (96, 64)
+    ledger = TransferLedger(run / "transfer", plan, max_requests=max_requests, max_bytes=max_mib * 1024 * 1024)
     mirrors = defaultdict(list)
     for entry in read_json(run / "hme-metadata.json")["files"]:
         if re.fullmatch(r"[a-f\d-]{36}", entry["id"]):
@@ -165,9 +166,9 @@ def acquire(run, plan):
             failures["metadata.csv"] = type(exc).__name__
         metadata_done = monotonic()
         if not failures:
-            selected = acquisition_objects(plan, assigned)
+            selected = acquisition_objects(plan, assigned, source_train=source_train)
             skipped = {row["source_path"]: plan[row["source_path"]]["bytes"] for row in assigned.values()
-                       if row["split"] != "train" and row["source_patient_partition_conflict"]}
+                       if (row["split"] == "train") == source_train and row["source_patient_partition_conflict"]}
             tasks = {pool.submit(fetch, (name, pin)): name for name, pin in sorted(selected.items()) if name != "metadata.csv"}
             for task in as_completed(tasks):
                 try:
@@ -215,10 +216,10 @@ def official_assignments(plan, metadata_path):
     return assigned
 
 
-def acquisition_objects(plan, assigned):
+def acquisition_objects(plan, assigned, *, source_train=False):
     # Count-discordant views still enter pixel-level patient isolation.
     evaluation = {row["source_path"] for row in assigned.values()
-                  if row["split"] != "train" and not row["source_patient_partition_conflict"]}
+                  if (row["split"] == "train") == source_train and not row["source_patient_partition_conflict"]}
     return {name: pin for name, pin in plan.items() if not name.endswith(".png") or name in evaluation}
 
 

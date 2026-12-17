@@ -5,7 +5,6 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-import io
 import json
 from pathlib import Path
 import re
@@ -18,6 +17,7 @@ import pydicom
 from pydicom.pixels import iter_pixels
 
 from acquire_myeloma_rrg_holdout import CONTRACT, DOI, EXPANDED_CONTRACT, PARTITIONS, SOURCE_URL, file_digest, require
+from finetune_data_lab.rrg import jsonl
 from finetune_data_lab.spine_geometry import CT_STORAGE, SEG_STORAGE, NATIVE_LE
 from finetune_data_lab.storage import RunLock, read_json, write_json
 
@@ -342,10 +342,6 @@ def render(root, selection, known, *, writing, inherited=None):
                "pairing_modes":dict(Counter(r["lesion_annotation"]["pairing"] for r in labels)),
                "framework_3d_preprocessing_verified":False, "original_report":False, "training_started":False}
     return payload, summary
-
-
-def jsonl(rows):
-    return "".join(json.dumps(r, ensure_ascii=False, sort_keys=True, allow_nan=False)+"\n" for r in rows)
 
 
 def parent_records(parent, selection):

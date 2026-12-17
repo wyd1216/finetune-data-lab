@@ -343,7 +343,9 @@ def main():
     parser.add_argument("--case-workers", type=int, default=4, choices=range(1, 9))
     parser.add_argument("--limit", type=int)
     args = parser.parse_args()
-    if args.extend_from and not (args.index and args.seg_links):
+    if bool(args.index) != bool(args.seg_links):
+        parser.error("--index and --seg-links must be supplied together")
+    if args.extend_from and not args.index:
         parser.error("--extend-from requires both frozen source indexes")
     with RunLock(args.run):
         if args.index and args.seg_links:

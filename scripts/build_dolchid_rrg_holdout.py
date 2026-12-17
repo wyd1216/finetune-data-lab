@@ -15,6 +15,7 @@ import zlib
 
 import httpx
 
+from finetune_data_lab.rrg import file_sha as sha, require
 from finetune_data_lab.storage import RunLock, digest, read_json, write_json
 
 
@@ -31,16 +32,6 @@ RANGE_PIECE_BYTES = 16 * 1024 * 1024
 MEMBER = re.compile(r"DOLCHID/cbct_(?:image|label)/((AME|DC|RC|KCOT)_\d+)_CBCT_(Image|Label)\.nii\.gz", re.I)
 CLASS_NAMES = {"AME": "ameloblastoma", "DC": "dentigerous cyst", "RC": "radicular cyst", "KCOT": "odontogenic keratocyst"}
 QUESTION = "Write concise English Findings and Impression for the jaw lesion on this selected axial CBCT image. Use image-relative locations."
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
-
-
-def sha(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 class DownloadTimeLimit(Exception):

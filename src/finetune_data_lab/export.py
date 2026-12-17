@@ -10,8 +10,8 @@ import tempfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit, urlunsplit
 
-from .claim_quality import (AcceptedClaimSample, CLAIM_QUALITY_VERSION, ClaimQA, validate_claim_qa,
-                            ClaimJudgment, combine_claim_judgments, validate_claim_judgment,
+from .claim_quality import (AcceptedClaimSample, CLAIM_QUALITY_VERSION, validate_claim_qa,
+                            combine_claim_judgments, validate_claim_judgment,
                             claim_types, CLAIM_QUALITY_VERSIONS, CLINICAL_CLAIM_QUALITY_VERSION)
 from .models import AcceptedSample, EvidenceRecord, Judgment, SourceSupervisedSample, TaskSpec
 from .quality import group_and_split, inspect_image, validate_qa
@@ -499,8 +499,6 @@ def _claim_source_identity(record: EvidenceRecord) -> dict:
 
 def _claim_audit_rows(samples, records: dict[str, EvidenceRecord], metadata: dict,
                       audit_records: list[dict], *, package_root=None) -> list[dict]:
-    from .claim_quality import ClaimJudgment, combine_claim_judgments, validate_claim_judgment
-
     _validate_claim_metadata(metadata)
     task = TaskSpec.model_validate(metadata.get("task"), strict=True).model_dump(mode="json", exclude_unset=True)
     if not isinstance(metadata.get("prompt_version"), str) or not metadata["prompt_version"]:
@@ -1009,11 +1007,13 @@ def verify_export(output: Path) -> dict:
     """Verify file hashes, source isolation, both adapter schemas, and image loads."""
     output = Path(output).resolve()
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("version", "").startswith(("graz-wrist-rrg-holdout-", "bone-rrg-ct-training-research-",
-                                               "spine-mets-rrg-holdout-", "hme-xr-rrg-holdout-")):
+    schema_version = manifest.get("schema_version")
+    if (schema_version in {"btxrd-xr-rrg-v2", "btxrd-xr-rrg-v3"}
+            or manifest.get("version", "").startswith(("graz-wrist-rrg-holdout-", "bone-rrg-ct-training-research-",
+                                                       "spine-mets-rrg-holdout-", "hme-xr-rrg-holdout-",
+                                                       "bone-xr-public-development-"))):
         from .rrg import verify_report_release
         return verify_report_release(output)
-    schema_version = manifest.get("schema_version")
     if schema_version == "annotation-findings-1":
         from .annotation_findings import verify
         return verify(output)

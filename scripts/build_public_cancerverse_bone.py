@@ -21,7 +21,6 @@ from finetune_data_lab.storage import RunLock
 
 REPO = "BodyMaps/CancerVerse"
 REV = "c15802c28cb31b71dee2e680319d522b3bc4cbbf"
-META = "CancerVerse_dataset_metadata.csv"
 META_SHA = "3e58b8a1b8cb3b9664d446ef4d7ca393c51495af5073119c25596b2d4bb903d8"
 BASE = f"https://huggingface.co/datasets/{REPO}/resolve/{REV}/"
 VERSION = "cancerverse-bone-nc-v1"

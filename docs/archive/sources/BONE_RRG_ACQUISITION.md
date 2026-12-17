@@ -6,6 +6,24 @@
 
 公开来源续批 v2 增加 8 次检查，原报告明确给出股骨、椎体、骶骨、肱骨、棘突或肋骨转移。另有 3 次解剖部位关键词命中因疑似而隔离。v2 复用 v1 原件并冻结原划分，累计 67 次合格配对，训练 57、验证 5、测试 5。两个保留分区文件与 v1 字节一致，共校验 160 个三维体文件。新增影像原件约 0.68 GB。 [v2 数据卡](../../../../datasets/bone_tumor/releases/petwb-bone-rrg-v2/DATA_CARD.md) · [v2 验收回执](../../../../datasets/bone_tumor/releases/petwb-bone-rrg-v2.validation.json)
 
+## BTXRD 平片试产记录
+
+以下为历史批次。三个版本逐步扩展同一来源的图像与标注，当前版本选择见[共享 RRG 数据说明](../../../../datasets/bone_tumor/rrg.html)。
+
+`build-btxrd-findings` 复用本地原始图像、质量索引和单病灶定位筛选。从 1,485 张候选图中固定抽取 100 张，覆盖骨肉瘤 40 张、其他来源恶性 20 张、良性 40 张。训练输入为原始整图和统一指令。来源分型用于抽样和追溯，生成事实限于骨病灶、框中心所在分区和轮廓覆盖的分区。
+
+本批 7 种事实组合共调用 Codex 7 次，使用 213,470 tokens。2 组逐句核验通过，支撑 38 条训练记录。其余 5 组覆盖 62 张图，使用按同一事实生成的模板。保守的语法校验会隔离一些意思相近的表达。100 条训练记录共有 7 种目标文本，覆盖整图病灶位置描述。两套框架共分别通过 13 批全量预处理，逐图验证了 896×896 整幅缩放、监督边界和无截断。离线恢复复验 238 个文件，内容及修改时间一致。患者与检查数量未知，全部图像作为训练用途。 [数据卡](../../../../datasets/bone_tumor/releases/btxrd-findings-v1/DATA_CARD.md) · [验收回执](../../../../datasets/bone_tumor/releases/btxrd-findings-v1.validation.json)
+
+`build-btxrd-report` 在同一批 100 张 X 光片上补齐英文 Findings 与 Impression。默认报告由原试产的 Findings 和根据标注框中心汇总的简短 Impression 组成。两节作为训练目标，输入仍为图像和固定指令。
+
+`labels.jsonl` 按 `source_id` 与报告配对，可复用投照、图像级解剖、身体区域、病灶原始及归一化框、轮廓、来源分型和来源参考印象。图像级解剖标签描述影像覆盖，病灶所属解剖、患者侧别、实际尺寸、侵犯、病理分级和病灶总数缺少可靠依据时使用 `null`。原始字段与标注出处保存在同一记录。 [报告数据卡](../../../../datasets/bone_tumor/releases/btxrd-report-v2/DATA_CARD.md)
+
+`build-btxrd-report-1000` 从既有质量与定位门禁通过的 1,485 张图中，以固定种子保留全部 297 张合格的来源恶性图，再选取 703 张良性图。千张包包含 v2 的全部 100 张，净增 900 张，覆盖全部 9 个源病种。BTXRD 没有可靠的患者与检查身份，这批图均用于训练。
+
+Findings 根据源表中的投照、身体区域和影像覆盖范围补充描述。Impression 使用投照和标注框中心的纵横图像分区，共形成 27 种表述。344 张图的轮廓覆盖支持在 Findings 中补充跨区描述。全部 1,000 条结构化记录包含原标注框、轮廓、轮廓边界和图像内面积占比，并保留带来源归属的诊断参考印象。图像内左右方向标明为 `image-left` 或 `image-right`，患者侧别及实际病灶尺寸继续保留为缺失。 [千张数据卡](../../../../datasets/bone_tumor/releases/btxrd-report-scale1000-v1/DATA_CARD.md)
+
+首批、同批报告和千张包的构建命令分别为 `build-btxrd-findings`、`build-btxrd-report`、`build-btxrd-report-1000`。复查历史结果可直接用 `finetune-data verify` 读取对应共享包。
+
 ## 骨肿瘤 RRG 构建效率实测
 
 在同一台机器上，用本地 MedGemma processor、相同的两个 CPU 线程和每批 4 张图像，对改动前后分别运行真实 TRL 与 LLaMA-Factory 预处理。每个框架每轮使用新的临时缓存，依次启动，耗时包含进程启动。HME 采用全部 32 张评估片。BTXRD 从 3,000 张训练包中取同一连续分片，起始行索引为 1,497（从零起算）。
@@ -46,6 +64,10 @@ PETWB 的 `--plan-only` 生成检查队列和预计字节数，移除该参数�
 ```
 
 本次两版发布的对照摘要、索引版本和实际回放结果保存于 `runs/rrg-source-efficiency-v2/acceptance.json`。
+
+### 历史脚本与复现
+
+2026-12-10 整理时，将两次性能对照使用的脚本、优化前源码快照、DOLCHID 与骨髓瘤的一次性交付及进度检查脚本归入本地 `runs/rrg-script-archive-20261210/`。其中的 `README.md` 说明了原路径、版本与隔离恢复方法。历史回执仍在各自的运行目录。部分旧脚本直接写入交付目录或更新共享索引，日常核验请使用当前构建脚本的只读验证入口。
 
 ## 已有公开来源
 
@@ -173,3 +195,96 @@ Kind regards,
 Yudong Wang  
 Beijing Xinglv Technology Co., Ltd. / Algorithms Department  
 yudongwang117@starxmate.com
+
+## XR 多区域版本复现 {#xr-v2}
+
+本地数据的计数、范围和许可见[共享数据说明](../../../../datasets/bone_tumor/rrg.html)。从数据工程仓库根目录运行。已登记版本可直接复验，下列命令不改写共享包。
+
+```bash
+PKG=../datasets/bone_tumor/releases/btxrd-xr-rrg-v2
+RUN=runs/btxrd-xr-rrg-v2
+.venv/bin/finetune-data rrg verify "$PKG"
+.venv/bin/python scripts/build_btxrd_xr_v2.py --verify "$PKG"
+.venv/bin/python scripts/prepare_btxrd_template_view.py
+.venv/bin/python scripts/audit_bone_rrg_exams.py
+```
+
+第一项核对清单、报告、审计决定与两个训练导出。第二项从固定父版、质量索引、v8 排除身份及原图重新计算，比较整个目录的逐文件摘要。初建时省略 `--verify "$PKG"`，候选包写入 `$RUN/package`。构建采用原始坐标，逐对复用单框几何检查。按原始标签和轮廓包含关系形成二分图，排除任一已选边后仍可完成匹配的图进入隔离。存在近重复的图一并隔离。临床病灶数保持未知。
+
+框架验收使用已有离线处理器和两个项目的解释器。首次登记前使用候选包路径作为 PKG，输出目录为 `$RUN/framework`。共享版本复验使用独立目录。
+
+```bash
+.venv/bin/python -m finetune_data_lab.framework_validation --package "$PKG" \
+  --processor ../../models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
+  --output "$RUN/framework-recheck" --max-samples 3500 --batch-size 4 --timeout 1500 \
+  --trl-python ../hf-finetune-lab/.venv/bin/python \
+  --llamafactory-python ../llm-finetune-lab/.venv/bin/python
+```
+
+`register_btxrd_xr_v2.py` 仅用于获准首次登记的固定版本。脚本核对两套框架全量预处理回执，从来源重建并比对清单摘要，已有版本拒绝覆盖。框架原回执中的 package 是登记前的工作路径，以清单摘要核对当前共享包。
+
+旧 `template-view` 与后续预留的 320 张校准图重叠 45 张，v1 定向组重叠 23 张，随机组无重叠。旧模板和定向组仅供追溯。新建训练视图先按 [XR v3](#xr-v3) 的清单排除校准图，再取对应的 v2 报告。
+
+`prepare_btxrd_template_view.py` 将新视图写入 `$RUN/template-view-v2`，重复执行时核对已有文件。它从合格图中无放回抽取 256 张对照、192 张单区域图和 64 张多区域图。对照名额按完整阴性文本频数的平方根分配，图像以共享 v2 为相对根目录。这个视图尚未用于训练。
+
+`exams.json` 分别核对 CT、PET/CT、CBCT 选层及多视图 XR 的训练与验证输入。PETWB 先比对分区文件与冻结索引的摘要，再核对重复收录检查的编号、影像顺序与摘要、两段报告。验证体文件时检查 NIfTI 维度、间距和完整体素长度。该审计不执行三维模型预处理或训练。
+
+### 外部来源准入
+
+本次继续核查 [MURA](https://arxiv.org/abs/1712.06957)、[MRKR](https://github.com/blackboxradiology/MRKR) 及 [SNUH-BoneTumor](https://www.nature.com/articles/s41746-026-02826-9)。MURA 的正常／异常分类和 MRKR 的诊断编码无法直接提供同次原报告与目标病灶定位。SNUH 需要机构逐案审批。本轮未新增可核实患者分组、使用权限及同次原报告的独立 XR 来源。既有来源复核见 `runs/bone-xr-new-supervision-v1/SOURCE_AUDIT.md`。后续接入需逐检查核对原件、图像顺序、患者分组和用途，保留作者划分，按病种和部位分别评估。已有 HME、GRAZ、DHA 评估患者继续排除在训练之外。
+
+### XR 同图训练对照 {#xr-ablation}
+
+从固定 v2 证据中按 v1 随机组的图像和顺序派生三份本地训练视图。每份均为同一批 512 张图，阳性和来源对照各半。三个视图不能拼成独立数据集。图像相对于共享 v2 根目录解析。没有新采集、外部标注或共享版本发布。患者及检查身份仍未知。
+
+- `bridge` 保留 v2 报告并换回 v1 训练指令。
+- `compact` 保留该指令，阳性先回答病灶有无和一个中心格。阴性仅限原标注支持的目标骨肿瘤范围。移除视图、解剖和坐标串，只用于局部任务实验。
+- `varied` 逐图沿用 compact 答案。8 种问法各分配 32 张阳性和 32 张对照，按类别独立打乱。新增问法不直接取自开发集。
+
+首次构建执行第一行，已有视图从第二行开始。清单固定构建脚本、两个来源及全部导出文件摘要。预处理使用两个项目现有解释器和隔离的临时加载目录。每批 7 条，最后一批 1 条。验收逐条检查完整图像、监督边界、掩码和截断。
+
+```bash
+.venv/bin/python scripts/build_btxrd_xr_ablation.py
+.venv/bin/python scripts/build_btxrd_xr_ablation.py --verify
+PROC=../../models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b
+export PYTHONPATH="$PWD/src" PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=""
+../hf-finetune-lab/.venv/bin/python scripts/validate_btxrd_xr_ablation.py trl "$PROC"
+../llm-finetune-lab/.venv/bin/python scripts/validate_btxrd_xr_ablation.py llamafactory "$PROC"
+```
+
+本地视图和六份全量预处理回执在 `runs/btxrd-xr-ablation-v1/`。每份均覆盖 512 条，两框架对应的监督 token 总数一致。训练及开发评测见 [HF 对照实验](../../../../hf-finetune-lab/tasks/bone_xr_rrg/README.md#xr-ablation)。预处理通过不提供医学验证。
+
+### XR v3 候选与小框对照 {#xr-v3}
+
+本地工程包位于 [runs/btxrd-xr-rrg-v3/package](../../../runs/btxrd-xr-rrg-v3/package/DATA_CARD.md)，状态为 `partial`。复用已核验的 [XR v2](#xr-v2) 原图、标注和排除规则，继承 BTXRD 的 CC BY 4.0。无新增采集、标注、外部调用或共享目录发布。患者和检查身份未知，按整来源隔离。没有独立医学复核。
+
+从 v2 的 3,188 张合格图中重建并排除先前预留的 320 张，其中 160 张来源对照仅供 HF 校准。核对来源清单、v8 文件及像素身份、训练视图与校准名单摘要。剩余 2,868 张仅供训练，含 1,517 张阳性和 1,351 张对照。保留 1,817 个原始区域，828 个框面积严格小于图面积的 1%。该定义描述图上覆盖面积，无法换算病灶的物理尺寸。
+
+生成输入只含图和指令。每图配一份合成英文 Findings 与 Impression。阳性仅描述一个标注框中心所在的 3×3 格，多框时选面积占比最小者，同面积按原顺序取首个。对照仅否定目标骨肿瘤。所有框、轮廓、面积分层及选中区域索引保存在 `evidence.jsonl`，只供审计和训练分区的辅助定位监督。不同版本及视图互有重叠，禁止累加计数。
+
+| 训练视图 | 阳性 / 对照 | 全部框均小的图 | 有小框的图 | 多框图 | 小框 / 总框 | 选中中心在中央格外的图 |
+|---|---:|---:|---:|---:|---:|---:|
+| v3_same | 256 / 256 | 127 | 127 | 0 | 127 / 256 | 153 |
+| v3 | 256 / 256 | 176 | 208 | 64 | 270 / 378 | 192 |
+
+`views.json` 记录有序来源编号。v3_same 保持 v1 随机组和 v2 同图组的图像及顺序。v3 保留全部对照和 144 张阳性，换入 48 张单小框、32 张多小框和 32 张大小框共存的图，优先覆盖非中央位置。两组对应位置的指令与阳阴标签一致。每种指令各 16 张阳性和 16 张对照，共 16 种问法。抽样固定为 42，训练随机性另行控制。
+
+首次生成只执行一次构建。已有包从复验开始。复验重新计算预期字节、全部图像和框架导出，拒绝文件缺漏、额外条目和摘要漂移。
+
+```bash
+.venv/bin/python scripts/build_btxrd_xr_v3.py
+```
+
+```bash
+RUN=runs/btxrd-xr-rrg-v3
+export OMP_NUM_THREADS=2 CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1
+.venv/bin/python scripts/build_btxrd_xr_v3.py --verify
+.venv/bin/finetune-data rrg verify "$RUN/package"
+.venv/bin/python -m finetune_data_lab.framework_validation --package "$RUN/package" \
+  --processor ../../models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
+  --output "$RUN/framework-recheck" --max-samples 2868 --batch-size 8 --timeout 1500 \
+  --trl-python ../hf-finetune-lab/.venv/bin/python \
+  --llamafactory-python ../llm-finetune-lab/.venv/bin/python
+```
+
+[包复验](../../../runs/btxrd-xr-rrg-v3/verified.json)与[实际预处理](../../../runs/btxrd-xr-rrg-v3/framework/report.json)均通过。两框架各处理 2,868 张原图，分 4 片共 360 批，各有 70,096 个监督 token。整图像素、回答起点、图像、提示及填充掩码通过核验，无截断。重复验收时指定新输出目录。[HF 训练与验证](../../../../hf-finetune-lab/tasks/bone_xr_rrg/README.md#xr-v3)只训练了上述 512 张视图。

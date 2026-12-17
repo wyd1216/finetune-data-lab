@@ -4,7 +4,12 @@ import uuid
 import httpx
 import pytest
 
-from finetune_data_lab.rrg_hme import coco_boxes, official_assignments, report_text
+from finetune_data_lab.rrg_hme import (
+    acquisition_objects,
+    coco_boxes,
+    official_assignments,
+    report_text,
+)
 from finetune_data_lab.rrg_medgemma import axial_indices
 from finetune_data_lab.rrg_run import TransferLedger, TransferLimit, fetch_pinned_ranges
 from finetune_data_lab.storage import read_events, read_json, write_json
@@ -15,6 +20,17 @@ def test_axial_sampling_preserves_extent_and_order_without_repeated_views():
     assert axial_indices(3, 4) == [0, 1, 2]
     with pytest.raises(ValueError, match="at least two"):
         axial_indices(16, 1)
+
+
+def test_hme_source_train_acquires_only_nonconflicting_source_train_images():
+    plan = {key: {} for key in ("metadata.csv", "positive.png", "control.png", "conflict.png", "frozen.png")}
+    assigned = {
+        name: {"source_path": name, "split": split, "source_patient_partition_conflict": conflict}
+        for name, split, conflict in (("positive.png", "train", False), ("control.png", "train", False),
+                                      ("conflict.png", "train", True), ("frozen.png", "test", False))
+    }
+    assert set(acquisition_objects(plan, assigned, source_train=True)) == {"metadata.csv", "positive.png", "control.png"}
+    assert set(acquisition_objects(plan, assigned)) == {"metadata.csv", "frozen.png"}
 
 
 def test_hme_partition_conflict_marks_the_entire_author_patient(tmp_path):

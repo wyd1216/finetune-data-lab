@@ -150,13 +150,18 @@ def freeze(run, index, seg_index, clinical, dev_contract):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, required=True)
+    parser.add_argument("--index", type=Path, default=DEFAULT_INDEX,
+                        help="Spine-Mets IDC series index (defaults to the frozen v1 input)")
+    parser.add_argument("--seg-index", type=Path, default=DEFAULT_SEG_INDEX,
+                        help="IDC SEG index (defaults to the frozen v1 input)")
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--workers", type=int, default=192)
     parser.add_argument("--case-workers", type=int, default=8)
     parser.add_argument("--objects-per-series", type=int, default=24)
     args = parser.parse_args()
     with RunLock(args.run):
-        plan = freeze(args.run, DEFAULT_INDEX, DEFAULT_SEG_INDEX, PROBE / "source-metadata/spine-clinical.xlsx", PROBE / "contract.json")
+        plan = freeze(args.run, args.index, args.seg_index,
+                      PROBE / "source-metadata/spine-clinical.xlsx", PROBE / "contract.json")
         cohort = plan["cohort"]
         print({"planned": dict(Counter(r["split"] for r in cohort)),
                "excluded": dict(Counter(r["reason"] for r in plan["excluded_before_download"])),

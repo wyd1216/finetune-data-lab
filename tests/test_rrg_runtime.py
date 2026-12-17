@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,44 @@ from finetune_data_lab.rrg import export_visual_report, file_sha, jsonl, registe
 from finetune_data_lab.rrg_history import audit, index, patient_key, permitted
 from finetune_data_lab.rrg_run import TransferLedger, TransferLimit, checkpoint
 from finetune_data_lab.storage import append_event, read_json, write_json
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_spine_mets_index_paths_keep_frozen_defaults(tmp_path, monkeypatch, custom):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import acquire_spine_mets_rrg_holdout as spine
+
+    run = tmp_path / "run"
+    args = ["acquire", "--run", str(run)]
+    index, seg = spine.DEFAULT_INDEX, spine.DEFAULT_SEG_INDEX
+    if custom:
+        index, seg = tmp_path / "series.parquet", tmp_path / "seg.parquet"
+        args.extend(["--index", str(index), "--seg-index", str(seg)])
+    calls = []
+
+    def freeze(*paths):
+        calls.append(paths)
+        return {"cohort": [], "excluded_before_download": []}
+
+    monkeypatch.setattr(spine, "freeze", freeze)
+    monkeypatch.setattr(sys, "argv", args)
+    spine.main()
+    assert calls == [(run, index, seg, spine.PROBE / "source-metadata/spine-clinical.xlsx",
+                      spine.PROBE / "contract.json")]
+
+
+@pytest.mark.parametrize("flag", ["--index", "--seg-links"])
+def test_myeloma_partial_index_override_cannot_reuse_old_selection(tmp_path, monkeypatch, capsys, flag):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import acquire_myeloma_rrg_holdout as myeloma
+
+    write_json(tmp_path / "selection.json", {"cohort": []})
+    monkeypatch.setattr(sys, "argv", ["acquire", "--run", str(tmp_path), flag, "changed.parquet"])
+    with pytest.raises(SystemExit) as exc:
+        myeloma.main()
+    assert exc.value.code == 2
+    assert "--index and --seg-links" in capsys.readouterr().err
+    assert read_json(tmp_path / "selection.json") == {"cohort": []}
 
 
 def test_transfer_ledger_carries_interrupted_charge_across_restart(tmp_path):
@@ -24,6 +63,28 @@ def test_transfer_ledger_carries_interrupted_charge_across_restart(tmp_path):
     with reopened.transfer("two bytes", 2) as count:
         count(2)
     assert open_ledger().stats["charged_bytes"] == 10
+
+
+def test_exam_audit_rejects_modified_petwb_report_before_reading_images(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import audit_bone_rrg_exams as exams
+
+    root = tmp_path / "petwb-bone-rrg-v2"
+    monkeypatch.setattr(exams, "DATA", tmp_path)
+    monkeypatch.setattr(exams, "COHORTS", {root.name: "CT+PET"})
+    frozen = {"synthetic": "train"}
+    write_json(root / "audit.json", {"frozen_split": frozen})
+    split_file = root / "train.jsonl"
+    split_file.write_text(jsonl([{"findings": "original"}]))
+    write_json(root / "manifest.json", {"split_manifest_sha256": exams.digest(frozen),
+                                       "index_sha256": {split_file.name: file_sha(split_file)}})
+    item = {"path": root.name, "manifest_sha256": file_sha(root / "manifest.json"),
+            "splits": {"train": 1, "validation": 0, "test": 0}}
+    write_json(tmp_path / "catalog.json", {"assets": [item]})
+    write_json(root.with_suffix(".validation.json"), item)
+    split_file.write_text(jsonl([{"findings": "changed"}]))
+    with pytest.raises(ValueError, match="Changed exam metadata"):
+        exams.collect()
 
 
 def test_stage_replay_verifies_input_and_real_file(tmp_path):
