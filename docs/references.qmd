@@ -64,6 +64,7 @@
 
 查质量门槛、基准选择、框架预处理和开发实验的实际结果。
 
+- [独立审查与离线性能复验 · 2026-12-18](archive/evaluation/INDEPENDENT_REVIEW_2026_12.md)
 - [独立参考质量基线](archive/evaluation/BENCHMARK.md)
 - [骨病例逐图证据与阶段筛选验收](archive/evaluation/BONE_CASE_CLAIM_VALIDATION.md)
 - [骨病例数据质量与自动采集改进](archive/evaluation/BONE_CASE_QUALITY_UPGRADE.md)

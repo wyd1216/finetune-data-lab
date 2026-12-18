@@ -108,3 +108,72 @@ def test_invalid_content_length_is_source_error(tmp_path, length):
     with client(tmp_path, lambda req: httpx.Response(200, headers={'content-length': length}, content=b'a')) as fetcher:
         with pytest.raises(FetchError, match='Content-Length'):
             fetcher.download(URL, tmp_path / 'a.zip', max_bytes=100)
+
+
+@pytest.mark.parametrize("method", ["get", "download"])
+@pytest.mark.parametrize("declared", [None, 60])
+def test_transfer_is_reserved_before_read_then_settled_once(tmp_path, method, declared):
+    ledger = tmp_path / "cache/download_ledger.json"
+    observed = []
+
+    class Partial(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(20):
+                observed.append(json.loads(ledger.read_text())["downloaded_bytes"] if ledger.exists() else 0)
+                yield b"xx"
+            raise httpx.ReadError("interrupted")
+
+    headers = {"Content-Length": str(declared)} if declared else {}
+    with client(tmp_path, lambda _: httpx.Response(200, stream=Partial(), headers=headers), limit=80) as fetcher:
+        with pytest.raises(FetchError, match="request failed"):
+            if method == "get":
+                fetcher.get(URL, max_bytes=70)
+            else:
+                fetcher.download(URL, tmp_path / "archive.zip", max_bytes=70)
+        assert observed == [declared or 70] * 20
+        assert fetcher.downloaded == json.loads(ledger.read_text())["downloaded_bytes"] == 40
+    assert not list((tmp_path / "cache").glob("*.bin"))
+
+
+@pytest.mark.parametrize("length", [0, 2, 4])
+def test_get_mismatched_length_is_charged_but_never_cached(tmp_path, length):
+    with client(tmp_path, lambda _: httpx.Response(
+            200, stream=httpx.ByteStream(b"abc"), headers={"Content-Length": str(length)})) as fetcher:
+        with pytest.raises(FetchError, match="Content-Length"):
+            fetcher.get(URL)
+        assert fetcher.downloaded == 3
+    assert not list((tmp_path / "cache").glob("*.bin"))
+
+
+@pytest.mark.parametrize("code", [206, 304])
+def test_incomplete_responses_are_not_accepted_as_full_objects(tmp_path, code):
+    with (client(tmp_path, lambda _: httpx.Response(code, content=b"part")) as fetcher,
+          pytest.raises(FetchError, match="HTTP")):
+        fetcher.get(URL)
+    assert not list((tmp_path / "cache").glob("*.bin"))
+
+
+def test_exhausted_partial_get_does_not_launch_retry(tmp_path):
+    calls = []
+
+    class Broken(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"end"
+            raise httpx.ReadError("interrupted")
+
+    def reply(request):
+        calls.append(request.url)
+        return httpx.Response(200, stream=Broken())
+
+    with client(tmp_path, reply, limit=3, retries=1) as fetcher:
+        with pytest.raises(DownloadLimit):
+            fetcher.get(URL)
+        assert len(calls) == 1 and fetcher.downloaded == 3
+
+
+@pytest.mark.parametrize("bad", [True, 1.5, "1", -1, None])
+def test_invalid_ledger_cannot_be_coerced_or_rounded_down(tmp_path, bad):
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache/download_ledger.json").write_text(json.dumps({"downloaded_bytes": bad}))
+    with pytest.raises(FetchError, match="ledger"):
+        client(tmp_path, lambda _: pytest.fail("invalid ledger"))

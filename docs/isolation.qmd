@@ -1,6 +1,6 @@
 # 分组与泄漏防护
 
-同一病例可能产生多个问题、视图和模板。若训练集收录原图，验证集收录重新编码后的同图，逐文件摘要不同也可能泄漏。这里以 QA 通路的 `quality.py` 为例说明如何在生成前处理。
+同一病例可能产生多个问题、视图和模板。若训练集收录原图，验证集收录重新编码后的同图，逐文件摘要不同也可能泄漏。开放 QA 由 `source_isolation.py` 保留采集记录间的联系，`quality.py` 计算连通组与划分。
 
 ```{mermaid}
 flowchart TB
@@ -18,7 +18,13 @@ flowchart TB
 
 设 A 与 B 属于同一来源组，B 与 C 的文件不同但像素一致。A、B、C 因这两条关系落入同一连通组。若 C 命中已加载的评估清单，A 和 B 也须排除。若没有命中，但 A 被指定为训练、C 被指定为测试，整组应隔离。未命中且无冲突时，已知划分约束优先，其余按组分配。
 
-`tests/test_quality_export.py` 中的 `test_benchmark_pixels_exclude_entire_transitive_source_component` 和 `test_conflicting_connected_group_is_quarantined_without_losing_valid_groups` 分别覆盖这两种情形。具体预留规则还依赖来源配方。
+如果 B 的图注只有空白，它不能生成问题，但 A 与 C 的联系仍然成立。新建的开放 QA 任务在规范化拒绝后保留这类身份关系。图片缺失、无法读取或校验不符时，能与该记录连接的候选一并隔离。只有通过规范化的记录能进入交付包。已在采集入口丢失、从未形成记录的身份仍无法从包内恢复。
+
+交付包的 `sources.jsonl` 只包含有效来源，`split_group` 由包内记录重算。若去掉 B 改变了组的成员，`report.json` 中的 `metadata.pipeline_metrics.source_groups_with_rejected_members` 保留采集时的成员编号、组摘要和划分。验包时将其与规范化拒绝项、实际成员和组数逐项核对。核实 B 当初为何能连接 A 和 C 仍需原采集记录。
+
+Hugging Face 连接器仅使用可识别的官方划分。去掉首尾空白并忽略大小写后，`train`、`test` 沿用原用途，`validation`、`valid`、`val` 归入验证集。其他名称记为 `unsupported_official_split`，不读取对应数据行。核对时同时看 `metadata.original_split` 和实际分区。具体预留规则还依赖来源配方。
+
+`tests/test_source_isolation.py`、`tests/test_sources.py` 和 `tests/test_quality_export.py` 覆盖传递连接、未知分区和导出后篡改。使用身份清单的开放 QA 还核对原始文件摘要，包括转码前的 WebP 和清单中只有字节身份的不可解码文件。
 
 ## 判断隔离范围
 

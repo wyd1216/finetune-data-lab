@@ -203,8 +203,7 @@ def build_source_dataset(index: Path, root: Path, *, target: int = 100, seed: in
                          recipes: list[str] | None = None, benchmark_manifest: Path | None = None,
                          resume: bool = False) -> dict:
     from .curated_source import load_btxrd_quality_index, LOADER_VERSION
-    from .export import export_dataset, verify_export
-    from .quality import group_and_split
+    from .export import publish_dataset, verify_export
     import hashlib
 
     index, root = Path(index).resolve(strict=True), Path(root).resolve()
@@ -253,7 +252,9 @@ def build_source_dataset(index: Path, root: Path, *, target: int = 100, seed: in
             records = [record.model_copy(deep=True, update={"split": "train"}) for record in records]
             samples, selection = select_source_samples(records, target, seed, recipes)
             used = {sample.evidence_id for sample in samples}
-            records = group_and_split([record for record in records if record.id in used], ratios=(1.0, 0.0, 0.0))
+            # Every selected source already has the official train split.
+            # Publication independently groups and verifies that exact subset.
+            records = [record for record in records if record.id in used]
             write_json(root / "selection.json", selection)
             metadata = {"status": "complete" if len(samples) >= target else "partial", "target_count": target,
                 "stop_reason": "target_reached" if len(samples) >= target else "eligible_source_images_exhausted",
@@ -270,9 +271,8 @@ def build_source_dataset(index: Path, root: Path, *, target: int = 100, seed: in
                     "target_derivation": "verified_by_deterministic_recomputation", "visual_model_evaluation": "not_run",
                     "independent_medical_validation": "not_run", "framework_preprocessing": "not_run",
                     "downstream_training_utility": "not_evaluated"}}
-            export_dataset(samples, records, output, metadata)
-            verification = verify_export(output)
-            report = read_json(output / "report.json")["metadata"]
+            manifest, verification = publish_dataset(samples, records, output, metadata)
+            report = manifest["metadata"]
         result = {"status": report["status"], "accepted_count": report["accepted_count"], "target_count": target,
             "dataset": str(output), "supervision_mode": "source_reference", "model_calls": 0,
             "verification": verification, "source_coverage": report.get("source_coverage", {})}

@@ -27,7 +27,7 @@ ESEARCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
 PMC_BUCKET = "https://pmc-oa-opendata.s3.amazonaws.com"
 TEXT_COLUMNS = ("report", "caption", "findings", "impression", "description")
 IMAGE_COLUMNS = ("images", "image", "img", "radiograph")
-SOURCE_POLICY_VERSION = "public-sources-10"
+SOURCE_POLICY_VERSION = "public-sources-11"
 
 # ASCII letter boundaries also recognize tokens adjacent to Chinese text. These
 # are caption shortlisting hints, not inferred modality or medical annotations.
@@ -320,13 +320,30 @@ def _image_urls(value) -> list[str]:
     return urls
 
 
+def _hf_split(name) -> str | None:
+    """Unknown official partitions have no implied training eligibility."""
+    aliases = {"train": "train", "validation": "validation", "val": "validation",
+               "valid": "validation", "test": "test"}
+    return aliases.get(name.strip().casefold()) if isinstance(name, str) else None
+
+
+def validate_hf_partition(record: EvidenceRecord) -> None:
+    if record.source != "huggingface":
+        return
+    original = _hf_split(record.metadata.get("original_split"))
+    if original is None or original != record.split:
+        raise ValueError("Hugging Face record has an unknown or inconsistent official split")
+
+
 def _group(dataset: str, row: dict, row_id: str) -> tuple[str, str | None, str]:
     for column, granularity in (("patient_id", "patient"), ("subject_id", "patient"),
                                 ("study_id", "study"), ("pmcid", "document"),
                                 ("article_id", "document"), ("document_id", "document")):
         value = row.get(column)
-        if isinstance(value, (str, int)) and str(value).strip():
-            digest = hashlib.sha256(f"{dataset}:{granularity}:{value}".encode()).hexdigest()
+        if value is not None and type(value) not in (str, int):
+            raise FetchError("Unsupported source identity type")
+        if value is not None and str(value).strip():
+            digest = hashlib.sha256(f"{dataset}:{granularity}:{str(value).strip()}".encode()).hexdigest()
             identifier = f"hf:{dataset}:{granularity}:{digest}"
             return identifier, identifier if granularity == "patient" else None, granularity
     return f"hf:{row_id}", None, "row/image (patient identity unavailable)"
@@ -390,6 +407,10 @@ def _hf_records(task: TaskSpec, settings: Settings, root: Path, fetcher: Fetcher
                     if remaining <= 0 or len(records) >= settings.sources.max_records:
                         break
                     config, split = split_info["config"], split_info["split"]
+                    canonical_split = _hf_split(split)
+                    if canonical_split is None:
+                        _issue(issues, "huggingface", dataset, "unsupported_official_split")
+                        continue
                     offset = 0
                     while remaining > 0 and len(records) < settings.sources.max_records:
                         length = min(100, remaining)
@@ -402,7 +423,11 @@ def _hf_records(task: TaskSpec, settings: Settings, root: Path, fetcher: Fetcher
                         for item in rows[:length]:
                             if len(records) >= settings.sources.max_records:
                                 break
-                            row_index = item.get("row_idx", offset)
+                            row_index = item.get("row_idx") if isinstance(item, dict) else None
+                            if type(row_index) is not int or row_index < 0:
+                                _issue(issues, "huggingface", dataset, "unsupported_or_invalid_row",
+                                       "Invalid viewer row identity")
+                                continue
                             source_id = f"{dataset}/{config}/{split}/{row_index}"
                             try:
                                 if item.get("truncated_cells"):
@@ -424,12 +449,10 @@ def _hf_records(task: TaskSpec, settings: Settings, root: Path, fetcher: Fetcher
                                 if not _matches_task(evidence, task):
                                     _issue(issues, "huggingface", source_id, "task_terms_filtered")
                                     continue
+                                group_id, patient_id, isolation = _group(dataset, row, source_id)
                                 urls = _image_urls(row[image_column])
                                 image_provenance: list[dict] = []
                                 images = [_store_image(fetcher.get(url), root, image_provenance) for url in urls]
-                                group_id, patient_id, isolation = _group(dataset, row, source_id)
-                                canonical_split = {"train": "train", "validation": "validation", "val": "validation",
-                                                   "valid": "validation", "test": "test"}.get(split)
                                 records.append(EvidenceRecord(
                                     id="hf-" + hashlib.sha256(source_id.encode()).hexdigest()[:24],
                                     source="huggingface", source_id=source_id,

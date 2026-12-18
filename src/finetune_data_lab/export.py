@@ -14,7 +14,10 @@ from .claim_quality import (AcceptedClaimSample, CLAIM_QUALITY_VERSION, validate
                             combine_claim_judgments, validate_claim_judgment,
                             claim_types, CLAIM_QUALITY_VERSIONS, CLINICAL_CLAIM_QUALITY_VERSION)
 from .models import AcceptedSample, EvidenceRecord, Judgment, SourceSupervisedSample, TaskSpec
-from .quality import group_and_split, inspect_image, validate_qa
+from .package_files import inventory
+from .quality import group_and_split, validate_qa
+from .rrg import REPORT_VERSIONS, XR_SCHEMAS, verify_report_release
+from .source_isolation import verify_collection_groups
 
 SPLITS = ("train", "validation", "test")
 AUDIT_SCHEMA_VERSION = 1
@@ -221,6 +224,9 @@ def _validate_source_annotations(record: EvidenceRecord, *, portable: bool = Fal
     package alone does not re-download or clinically validate that evidence.
     """
     metadata = record.metadata
+    if record.source == "huggingface":
+        from .sources import validate_hf_partition
+        validate_hf_partition(record)
     if record.source == "pmc" or "case_linkage" in metadata or record.id.startswith("pmc-case-"):
         from .case_evidence import verify_case_linkage
         verify_case_linkage(record)
@@ -578,7 +584,8 @@ def _read_jsonl(path: Path) -> list[dict]:
 
 
 def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _contained(root: Path, relative: str) -> Path:
@@ -629,26 +636,44 @@ def load_trl_dataset(output: Path, split: str = "train"):
     JSON image references are relative to the package root. Resolve them at load
     time so copying the package never bakes in a workstation-specific path.
     """
-    from datasets import Dataset, Image as DatasetImage, Sequence
-
     output = Path(output).resolve()
     if split not in SPLITS:
         raise ValueError(f"invalid split: {split}")
-    path = output / "trl" / f"{split}.jsonl"
-    if not path.read_text(encoding="utf-8").strip():
+    rows = _read_jsonl(_contained(output, f"trl/{split}.jsonl"))
+    if not rows:
         raise ValueError(f"split is empty: {split}")
-    # The generic JSON loader can send a remote download-count request even for
-    # a local file. Verification must not require network access or telemetry.
-    dataset = Dataset.from_list([json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
-                                 if line.strip()])
-    dataset = dataset.map(lambda row: {"images": [str(_contained(output, p)) for p in row["images"]]},
-                          load_from_cache_file=False, keep_in_memory=True)
-    return dataset.cast_column("images", Sequence(DatasetImage()))
+    return _trl_from_rows(output, rows)
+
+
+def _trl_from_rows(output: Path, rows: list[dict]):
+    import pyarrow as pa
+    from datasets import Dataset, DatasetInfo, Features, Sequence
+    from datasets import Image as DatasetImage
+
+    # Use the installed datasets library's storage type. Building this column
+    # directly avoids a second whole-table cast and its stderr progress bar.
+    # The generic JSON loader can also issue telemetry for a local file.
+    images = Sequence(DatasetImage())
+    storage = Features({"images": images}).arrow_schema.field("images").type
+    paths = [[{"path": str(_contained(output, p))} for p in row["images"]] for row in rows]
+    column = pa.array(paths, type=storage)
+    table = pa.table({key: column if key == "images" else [row.get(key) for row in rows] for key in rows[0]})
+    features = Features.from_arrow_schema(table.schema)
+    features["images"] = images
+    return Dataset(table, info=DatasetInfo(features=features))
 
 
 def export_dataset(samples: list[AcceptedSample | SourceSupervisedSample | AcceptedClaimSample], records: list[EvidenceRecord],
                    output: Path, metadata: dict, audit_records: list[dict] | None = None) -> dict:
-    """Publish only after writing and verifying a complete staging directory."""
+    """Publish a verified dataset and return its manifest."""
+    manifest, _ = publish_dataset(samples, records, output, metadata, audit_records)
+    return manifest
+
+
+def publish_dataset(samples: list[AcceptedSample | SourceSupervisedSample | AcceptedClaimSample],
+                    records: list[EvidenceRecord], output: Path, metadata: dict,
+                    audit_records: list[dict] | None = None) -> tuple[dict, dict]:
+    """Return the manifest and verification of the exact staging directory renamed into place."""
     source_mode = metadata.get("supervision_mode") == "source_reference"
     claim_mode = metadata.get("qa_contract") in CLAIM_QUALITY_VERSIONS
     if not claim_mode and ("cohort_contract" in metadata or "generation_contract" in metadata or "phase_contract" in metadata
@@ -745,9 +770,10 @@ def export_dataset(samples: list[AcceptedSample | SourceSupervisedSample | Accep
         if output.exists() or output.is_symlink():
             raise FileExistsError(f"dataset version already exists: {output}")
         image_paths: dict[str, str] = {}
-        for record in sorted(records, key=lambda item: item.id):
-            for image in record.images:
-                info = inspect_image(image.path, image.sha256)
+        for record in records:
+            # group_and_split just decoded every source. The independent staging
+            # verifier will check the copied bytes and decode the destination.
+            for image, info in zip(record.images, record.metadata["image_integrity"], strict=True):
                 relative = f"images/{image.sha256}.{'png' if info['format'] == 'PNG' else 'jpg'}"
                 if image.sha256 not in image_paths:
                     destination = stage / relative
@@ -841,6 +867,8 @@ def export_dataset(samples: list[AcceptedSample | SourceSupervisedSample | Accep
                 else:
                     meta["audit_schema_version"] = AUDIT_SCHEMA_VERSION
         target = meta.get("target_count", len(samples) or 100)
+        if type(target) is not int or target < 1:
+            raise ValueError("Invalid QA target count")
         complete = bool(trl["train"]) and len(samples) >= target and meta.get("status") == "complete"
         meta.update({"status": "complete" if complete else "partial", "target_count": target,
                      "accepted_count": len(samples), "shortfall": max(0, target - len(samples)),
@@ -856,14 +884,27 @@ def export_dataset(samples: list[AcceptedSample | SourceSupervisedSample | Accep
                            "training_unique_images": len({image.sha256 for sample in samples for image in sample.images}),
                            "training_image_references": sum(len(sample.images) for sample in samples)})
         _json(stage / "report.json", report)
+        title = "Medical VQA dataset"
+        provenance = (
+            "Records pair images with source reports, captions or structured annotations. "
+            "Question and answer pairs must pass structural checks, a text-evidence judgment "
+            "and a separate visual judgment. "
+        )
+        if meta.get("validation_mode") == "fixture":
+            title = "QA integration fixture"
+            provenance = "This package exercises the data pipeline with test inputs. "
+            if records and all(r.metadata.get("not_medical_data") is True for r in records):
+                title = "Synthetic QA integration fixture"
+                provenance = "These synthetic images and answers are for software testing only. "
+            if meta.get("model_usage", {}).get("backend") == "fixture":
+                provenance += "The demo uses fixed responses and makes no model calls. "
         card = (
             "---\nlanguage: []\ntask_categories:\n- visual-question-answering\n"
-            "license: other\npretty_name: Automatically generated medical VQA\n---\n\n"
-            "# Medical VQA dataset\n\n"
+            f"license: other\npretty_name: {title}\n---\n\n"
+            f"# {title}\n\n"
             f"Build status: **{meta['status']}**. Accepted: {len(samples)} / {target}.\n\n"
             "## Construction and provenance\n\n"
-            "Real source images were paired with source reports, captions or structured annotations. Questions and answers were AI generated, "
-            "then filtered using structural checks, a text-evidence judgment and a separate visual judgment. "
+            f"{provenance}"
             "Separate evaluation inputs do not imply different model weights or independent medical validation. "
             "This release has not received human clinical annotation or review. "
             "`accepted.jsonl` stores generation targets, supporting quotes and judgments; "
@@ -895,7 +936,7 @@ def export_dataset(samples: list[AcceptedSample | SourceSupervisedSample | Accep
                 "\n## Per-image claims and examination phase\n\n"
                 "Each answer is exactly the ordered claim texts. Every claim has literal caption spans, "
                 "original figure identifiers and source-image indices; each selected image has claim support. "
-                "Both judges evaluate each claim, and every required condition must pass. The evidence-only "
+                "Both judges evaluate every accepted claim, and every required condition must pass. The evidence-only "
                 "judge cannot certify visibility. Original case evidence and all source images remain in the "
                 "audit package; training adapters contain only the selected images and question. "
                 "The report distinguishes bundled images, unique training images and training image references.\n\n"
@@ -994,25 +1035,31 @@ def export_dataset(samples: list[AcceptedSample | SourceSupervisedSample | Accep
                     "status": meta["status"], "metadata": meta,
                     "counts": counts, "artifacts": checksums}
         _json(stage / "manifest.json", manifest)
-        verify_export(stage)
+        verification = verify_export(stage)
         os.rename(stage, output)
-        return manifest
+        return manifest, verification
     finally:
         if stage.exists():
             shutil.rmtree(stage)
         lock.rmdir()
 
 
+def _check_counts(observed, expected, label):
+    if not isinstance(observed, dict) or any(type(observed.get(k)) is not int or observed[k] != n
+                                             for k, n in expected.items()):
+        raise ValueError(f"{label} count mismatch")
+
+
 def verify_export(output: Path) -> dict:
     """Verify file hashes, source isolation, both adapter schemas, and image loads."""
     output = Path(output).resolve()
-    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    manifest = json.loads(_contained(output, "manifest.json").read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or not manifest or not isinstance(manifest.get("version", ""), str):
+        raise ValueError("invalid dataset manifest")
     schema_version = manifest.get("schema_version")
-    if (schema_version in {"btxrd-xr-rrg-v2", "btxrd-xr-rrg-v3"}
-            or manifest.get("version", "").startswith(("graz-wrist-rrg-holdout-", "bone-rrg-ct-training-research-",
-                                                       "spine-mets-rrg-holdout-", "hme-xr-rrg-holdout-",
-                                                       "bone-xr-public-development-"))):
-        from .rrg import verify_report_release
+    if schema_version is not None and type(schema_version) not in (int, str):
+        raise ValueError("unsupported dataset schema version")
+    if schema_version in XR_SCHEMAS or manifest.get("version", "").startswith(REPORT_VERSIONS):
         return verify_report_release(output)
     if schema_version == "annotation-findings-1":
         from .annotation_findings import verify
@@ -1038,10 +1085,15 @@ def verify_export(output: Path) -> dict:
     if schema_version == 6:
         from .localization_export import verify_localization_export
         return verify_localization_export(output)
-    if schema_version not in {1, 2, 3, 4, 5}:
+    if type(schema_version) is not int or schema_version not in {1, 2, 3, 4, 5}:
         raise ValueError("unsupported dataset schema version")
     source_mode = schema_version == 3
     claim_mode = schema_version in {4, 5}
+    if any(not isinstance(manifest.get(key), dict) or not manifest[key] for key in ("metadata", "artifacts")):
+        raise ValueError("missing QA metadata or artifact list")
+    for field in ("source_audit_schema_version", "claim_audit_schema_version", "audit_schema_version"):
+        if field in manifest["metadata"] and type(manifest["metadata"][field]) is not int:
+            raise ValueError("invalid audit schema version")
     if source_mode != (manifest.get("metadata", {}).get("supervision_mode") == "source_reference"):
         raise ValueError("dataset schema and supervision mode disagree")
     if claim_mode:
@@ -1054,12 +1106,12 @@ def verify_export(output: Path) -> dict:
     artifacts = manifest["artifacts"]
     if "manifest.json" in artifacts:
         raise ValueError("manifest must not hash itself")
-    actual = {p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()} - {"manifest.json"}
-    if actual != set(artifacts):
+    actual = inventory(output)
+    del actual["manifest.json"]
+    if actual.keys() != artifacts.keys():
         raise ValueError("artifact list differs from manifest")
     for relative, checksum in artifacts.items():
-        path = _contained(output, relative)
-        if not path.is_file() or _sha(path) != checksum:
+        if _sha(actual[relative]) != checksum:
             raise ValueError(f"artifact checksum mismatch: {relative}")
     sources = [EvidenceRecord.model_validate(row, strict=claim_mode) for row in _read_jsonl(output / "sources.jsonl")]
     _validate_collection_receipt(sources, manifest.get("metadata", {}))
@@ -1083,7 +1135,16 @@ def verify_export(output: Path) -> dict:
             raise ValueError("Cohort source extension requires schema 4")
         if record.split is None:
             raise ValueError("source has no split")
-        image_info = [inspect_image(_contained(output, image.path), image.sha256) for image in record.images]
+        if any(image.path not in actual for image in record.images):
+            raise ValueError("source image is not a pinned package artifact")
+    # Rebuild the graph once from the portable images. Match by ID since
+    # grouping sorts records and replaces any metadata provided by the package.
+    verified_sources = group_and_split(sources, image_root=output)
+    for verified in verified_sources:
+        record = by_id[verified.id]
+        image_info = verified.metadata["image_integrity"]
+        if record.metadata.get("split_group") != verified.metadata["split_group"]:
+            raise ValueError("Portable source group differs from recomputed graph")
         _validate_source_annotations(record, portable=True, image_info=image_info)
         if schema_version in {2, 3, 4, 5} and record.metadata.get("image_integrity") != image_info:
             raise ValueError(f"decoded pixel integrity mismatch: {record.id}")
@@ -1105,9 +1166,10 @@ def verify_export(output: Path) -> dict:
                 original = _contained(output, item["original_path"])
                 if _sha(original) != item["original_sha256"]:
                     raise ValueError(f"original image provenance checksum mismatch: {record.id}")
-    # Resolve portable paths before independently recomputing pixel identities.
-    # Never trust a source metadata hash to enforce cross-split isolation.
-    verified_sources = group_and_split(sources, image_root=output)
+    if not source_mode:
+        flags = {"human_reviewed": False, "synthetic_answers": True, "automatically_evaluated": True}
+        if any(manifest["metadata"].get(k) is not value for k, value in flags.items()):
+            raise ValueError("QA package has inconsistent construction/evaluation claims")
     if source_mode:
         from .source_recipes import source_audit_rows, validate_source_sample
 
@@ -1144,10 +1206,6 @@ def verify_export(output: Path) -> dict:
             mode="json", exclude_unset=True)
         if task != meta.get("task"):
             raise ValueError("task artifact differs from effective claim task metadata")
-        expected_flags = {"human_reviewed": False, "synthetic_answers": True, "automatically_evaluated": True}
-        if any(type(meta.get(key)) is not type(value) or meta.get(key) != value
-               for key, value in expected_flags.items()):
-            raise ValueError("claim package has inconsistent construction/evaluation claims")
         audit = _read_jsonl(output / "audit.jsonl")
         expected_audit = _claim_audit_rows(accepted, {record.id: record for record in verified_sources}, meta, audit, package_root=output)
         if audit != expected_audit:
@@ -1171,6 +1229,8 @@ def verify_export(output: Path) -> dict:
     elif "audit.jsonl" in artifacts or "task.json" in artifacts or "audit_schema_version" in manifest["metadata"]:
         raise ValueError("audited artifacts require dataset schema version 2")
     info = json.loads((output / "dataset_info.json").read_text(encoding="utf-8"))
+    if not isinstance(info, dict) or info.keys() != {f"medical_vqa_{split}" for split in SPLITS}:
+        raise ValueError("Unexpected LLaMA-Factory registration set")
     counts = {}
     for split in SPLITS:
         samples = sorted((item for item in accepted if item.split == split), key=lambda item: item.id)
@@ -1179,11 +1239,12 @@ def verify_export(output: Path) -> dict:
         counts[split] = len(samples)
         if len(trl) != len(samples) or len(factory) != len(samples):
             raise ValueError(f"split count mismatch: {split}")
-        registration = info.get(f"medical_vqa_{split}", {})
-        if (registration.get("file_name") != f"llamafactory/{split}.jsonl" or
-                registration.get("formatting") != "sharegpt" or
-                registration.get("columns") != {"messages": "conversations", "images": "images"} or
-                registration.get("tags") != {"role_tag": "from", "content_tag": "value", "user_tag": "human", "assistant_tag": "gpt"}):
+        registration = info[f"medical_vqa_{split}"]
+        if registration != {
+            "file_name": f"llamafactory/{split}.jsonl", "formatting": "sharegpt",
+            "columns": {"messages": "conversations", "images": "images"},
+            "tags": {"role_tag": "from", "content_tag": "value", "user_tag": "human", "assistant_tag": "gpt"},
+        }:
             raise ValueError(f"invalid LLaMA-Factory registration: {split}")
         for sample, trl_row, lf_row in zip(samples, trl, factory, strict=True):
             record = by_id.get(sample.evidence_id)
@@ -1207,7 +1268,7 @@ def verify_export(output: Path) -> dict:
             if lf_row != expected_lf:
                 raise ValueError(f"LLaMA-Factory schema/content mismatch: {sample.id}")
         if samples:
-            dataset = load_trl_dataset(output, split)
+            dataset = _trl_from_rows(output, trl)
             if len(dataset) != len(samples):
                 raise ValueError("TRL loader row count mismatch")
             for index, sample in enumerate(samples):
@@ -1217,28 +1278,36 @@ def verify_export(output: Path) -> dict:
                 for image in images:
                     image.load()
             from datasets import Dataset
-            loaded_lf = Dataset.from_list([json.loads(line) for line in
-                (output / "llamafactory" / f"{split}.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()])
+            loaded_lf = Dataset.from_list(factory)
             if len(loaded_lf) != len(samples):
                 raise ValueError("LLaMA-Factory JSON loader row count mismatch")
-    if counts != manifest["counts"]:
+    _check_counts(manifest.get("counts"), counts, "manifest")
+    verify_collection_groups(verified_sources, accepted, manifest["metadata"])
+    if counts.keys() != manifest["counts"].keys():
         raise ValueError("manifest count mismatch")
     meta = manifest["metadata"]
     report = json.loads((output / "report.json").read_text(encoding="utf-8"))
-    if report.get("metadata") != meta or report.get("counts") != counts:
+    if (not isinstance(report, dict) or _canonical_sha(report.get("metadata")) != _canonical_sha(meta)
+            or report.get("counts") != counts):
         raise ValueError("report metadata differs from manifest")
+    _check_counts(report["counts"], counts, "report")
+    unique_images = len({image.sha256 for record in sources for image in record.images})
+    _check_counts(report, {"sources": len(sources), "images": unique_images}, "report source/image")
     if claim_mode:
-        image_counts = {"images": len({image.sha256 for record in sources for image in record.images}),
-                        "bundled_images": len({image.sha256 for record in sources for image in record.images}),
+        image_counts = {"bundled_images": unique_images,
                         "training_unique_images": len({image.sha256 for sample in accepted for image in sample.images}),
                         "training_image_references": sum(len(sample.images) for sample in accepted)}
-        if report.get("sources") != len(sources) or any(report.get(key) != value for key, value in image_counts.items()):
-            raise ValueError("claim report source/training image counts mismatch")
-    expected_complete = counts["train"] > 0 and len(accepted) >= meta["target_count"]
+        _check_counts(report, image_counts, "claim report source/training image")
+    target = meta.get("target_count")
+    if type(target) is not int or target < 1:
+        raise ValueError("invalid target count")
+    expected = {"target_count": target, "accepted_count": len(accepted), "shortfall": max(0, target - len(accepted))}
+    _check_counts(meta, expected, "metadata")
+    expected_complete = counts["train"] > 0 and len(accepted) >= target
     if manifest["status"] not in {"partial", "complete"} or (manifest["status"] == "complete" and not expected_complete):
         raise ValueError("invalid dataset completion status")
-    if meta.get("status") != manifest["status"] or meta.get("accepted_count") != len(accepted):
-        raise ValueError("metadata status/count mismatch")
+    if meta.get("status") != manifest["status"]:
+        raise ValueError("metadata status mismatch")
     return {"valid": True, "status": manifest["status"], "counts": counts,
             "schema_version": schema_version, "audit_verified": schema_version in {2, 3, 4, 5},
             "images_loaded": sum(len(s.images) for s in accepted)}

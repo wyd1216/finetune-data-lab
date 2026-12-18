@@ -1,16 +1,17 @@
 """Synthetic full-range display boundaries; no downloaded inputs or inference."""
 import inspect
 import io
-import json
+from copy import deepcopy
 
 import numpy as np
-from PIL import Image
 import pytest
+import test_uls_voi_seeded as seeded_fixtures
+from PIL import Image
+from test_uls_voi_batch import repin, rows
 
 from finetune_data_lab import uls_voi_tail_display as tail
-from test_uls_voi_batch import repin, rows, write
-from test_uls_voi_seeded import fixed as frozen_seeded
 
+frozen_seeded = seeded_fixtures.fixed
 seeded, q, trial, batch = tail.seeded, tail.q, tail.trial, tail.batch
 
 
@@ -166,9 +167,26 @@ def test_exact_package_replay_same_task_same_mask_new_display_and_no_qualificati
 
 
 @pytest.mark.parametrize("mutation", ["new_png", "old_control_hash", "point", "answer", "source", "layer", "adapter_leak", "extra"])
-def test_repinning_cannot_legalize_changed_pixels_lineage_task_or_file_set(fixed, tmp_path, mutation):
-    args, *_ = fixed; output = tmp_path / "tail"
+def test_repinning_cannot_legalize_changed_pixels_lineage_task_or_file_set(fixed, tmp_path, mutation, monkeypatch):
+    args, ct, *_ = fixed
+    output = tmp_path / "tail"
+    # All nine fixture decodes return the same array. Render it once per
+    # derivation, with fresh metadata for each row. The full replay test above
+    # exercises the unchanged production path for every image.
+    ct.setflags(write=False)
+    render = tail._render
+    cached = None
+
+    def render_fixture(volume):
+        nonlocal cached
+        assert volume is ct and not volume.flags.writeable
+        if cached is None:
+            cached = render(volume)
+        return deepcopy(cached)
+
+    monkeypatch.setattr(tail, "_render", render_fixture)
     tail.build_tail_display(*args, output)
+    cached = None  # The independent verifier must derive its own expected pixels.
     if mutation == "new_png":
         path = output / "images/sample-001.png"
         with Image.open(path) as image:

@@ -42,20 +42,26 @@ def test_reordered_pairing_and_supervision():
 
 
 def test_shared_receipt_must_pin_full_package(tmp_path, monkeypatch):
-    from finetune_data_lab.rrg import verify_report_release
+    from finetune_data_lab.rrg import file_sha, verify_report_release
     from finetune_data_lab.storage import write_json
 
     root = tmp_path / "releases" / "btxrd-xr-rrg-v2"
-    write_json(root / "manifest.json", {"schema_version": root.name})
-    result = {"status": "passed", "manifest_sha256": "a" * 64, "counts": {"train": 5, "validation": 0, "test": 0}}
-    monkeypatch.setattr(xr, "verify", lambda _: result)
+    counts = {"train": 5, "validation": 0, "test": 0}
+    write_json(root / "manifest.json", {"schema_version": root.name, "counts": counts})
+    result = {"status": "passed", "manifest_sha256": file_sha(root / "manifest.json"),
+              "counts": counts}
+    monkeypatch.setattr(xr, "verify", lambda _: pytest.fail("Bad receipts must fail before source replay"))
     with pytest.raises(ValueError, match="Missing XR"):
         verify_report_release(root)
     receipt = root.with_suffix(".validation.json")
     write_json(receipt, {"manifest_sha256": "b" * 64, "splits": result["counts"]})
     with pytest.raises(ValueError, match="pin or counts"):
         verify_report_release(root)
-    write_json(receipt, {"manifest_sha256": "a" * 64, "splits": result["counts"]})
+    write_json(receipt, {"manifest_sha256": result["manifest_sha256"], "splits": {**counts, "train": 4}})
+    with pytest.raises(ValueError, match="pin or counts"):
+        verify_report_release(root)
+    monkeypatch.setattr(xr, "verify", lambda _: result)
+    write_json(receipt, {"manifest_sha256": result["manifest_sha256"], "splits": result["counts"]})
     assert verify_report_release(root) == result
     (root / "untracked").symlink_to("missing")
     with pytest.raises(ValueError, match="symlink"):
@@ -108,3 +114,22 @@ def test_registration_requires_source_replay_before_publishing(tmp_path, monkeyp
     with pytest.raises(ValueError, match="Source replay"):
         register.main()
     assert not list(releases.iterdir()) and (tmp_path / "package").is_dir()
+
+
+@pytest.mark.parametrize("train", [True, 1.0])
+def test_xr_manifest_counts_are_typed_before_replay_or_registration(tmp_path, monkeypatch, train):
+    from finetune_data_lab.rrg import file_sha, register_release, verify_report_release
+    from finetune_data_lab.storage import read_json, write_json
+
+    root = tmp_path / "releases" / "btxrd-xr-rrg-v2"
+    counts = {"train": 1, "validation": 0, "test": 0}
+    write_json(root / "manifest.json", {"schema_version": root.name, "files": {}, "counts": {**counts, "train": train}})
+    pin = file_sha(root / "manifest.json")
+    write_json(root.with_suffix(".validation.json"), {"manifest_sha256": pin, "status": "partial", "splits": counts})
+    monkeypatch.setattr(xr, "verify", lambda _: pytest.fail("Bad counts must fail before source replay"))
+    with pytest.raises(ValueError, match="counts"):
+        verify_report_release(root)
+    write_json(tmp_path / "catalog.json", {"assets": []})
+    with pytest.raises(ValueError, match="counts"):
+        register_release(tmp_path, root, asset_id="synthetic", purpose="train_only", license_name="fixture")
+    assert read_json(tmp_path / "catalog.json") == {"assets": []}

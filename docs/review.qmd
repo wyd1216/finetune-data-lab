@@ -22,6 +22,18 @@ uv run --locked pytest -q -rs \
 
 这些测试不衡量外部模型能力。`scripts/check_review_evidence.py` 默认只检查[历史汇总](results.qmd)的算术和范围。
 
+## 离线基准与审计演练
+
+完成快速开始后，用同一合成包练习读日志和复验。基准另建临时目录，固定生成 48 张 512×512 PNG，使用固定响应、实际交付与独立复验，另测 16 MiB 模拟传输。首次预热不纳入中位数。不需要账户、模型或兄弟仓库。
+
+```sh
+uv run --locked python scripts/profile_pipeline.py runs/my-first-demo
+uv run --locked finetune-data audit-overlap runs/my-first-demo/dataset --pixels
+uv run --locked python scripts/benchmark_offline.py --repeat 5
+```
+
+先比较 `verification`、`artifacts_sha256`、`transfer_sha256`，再解释耗时。数据卡另计 `card_sha256`，含运行计时的报告和总清单不参与稳定内容摘要。单个训练分区没有可比较的另一分区，空的 `comparisons` 不支持“无泄漏”的结论。
+
 ## L2 · 有权访问原始包和回执
 
 先按版本比较摘要，再用包对应的验证器检查内容。下例核对已登记的 XR v2。若只有包和同级回执，可省略 `--report` 与其路径。
@@ -34,6 +46,19 @@ uv run --locked finetune-data rrg verify "$pkg"
 ```
 
 `manifest_sha256` 绑定清单字节，清单再绑定 `summary.json`。原框架回执也记录所用包的摘要。只有历史汇总时，无法核查逐例排除是否合理。若要从原图和固定父包重新计算，查[多区域版本复现](archive/sources/BONE_RRG_ACQUISITION.md#xr-v2)。v3 还依赖 v2、固定抽样包和 v8 身份清单。缺少输入时记录缺项，避免把缺项报告成验证失败或通过。
+
+### 跨包重叠与目标重复
+
+`audit-overlap` 先完整复验 QA schema 1–5 或受支持的 RRG 包，再按实际交付行和有样本的分区统计。可用 `--compare` 加入第二个包。字节交集按唯一内容计，`--pixels` 追加 PNG/JPEG 像素比较，灰度 PNG16 保留原生数值。原生 CT 体数据仅支持字节比较。默认在至少 64 个不同文件摘要时启用最多 4 个进程，内存受限时用 `--workers 1`。
+
+```sh
+uv run --locked finetune-data audit-overlap runs/btxrd-xr-rrg-v3/package \
+  --compare ../datasets/benchmarks/bone-xr-public-development-v1 --pixels
+```
+
+输出中的包从 0 编号。患者只比较共享来源命名空间的已知编号。先看 `rows_with_patient_id` 再解释交集，`null` 表示缺少可比身份或未执行相应检查。跨分区发现交集时退出码为 2，验包错误为 1。同名分区的版本重用另列，退出码 0 仍须检查重用量、近重复和历史曝光。
+
+提示和目标各自合并空白后按原文计数。`mode_rows_among_repeated_prompts` 将每种重复提示下出现最多的目标行数相加，分母为 `repeated_prompt_rows`。这是同一批数据的描述统计。要测只看提示能答对多少，还须在训练集选定预测、到独立留出集计分。
 
 ## L3 · 有框架环境或独立科研证据
 

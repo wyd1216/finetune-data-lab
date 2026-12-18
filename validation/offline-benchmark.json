@@ -1,0 +1,208 @@
+{
+  "schema_version": 1,
+  "measured_on": "2026-12-18",
+  "baseline_commit": "2054339dfe1243db89da1554aae3e8702d4ce2cd",
+  "workload": "scripts/benchmark_offline.py",
+  "implementation": {
+    "base_src_git_tree": "9b0b1eb769bfc82296e39c5b739183478430e37c",
+    "updated_src_git_tree": "ca0b0514270e47ae54e228da0d3470951fb9be9c",
+    "workload_sha256": "f51a4e282194fcbe2a334828a45bd0c8774ea079310ba884f966abc4e8d9fffd",
+    "uv_lock_sha256": "f436f0c6182fe93d1b8611e652bdb64470370cb4f7dea157c8fc78dbf3d84e8b"
+  },
+  "scope": "Synthetic CPU benchmark in a shared environment. One untimed warmup per block. Timed build includes verification. Independent verification and a 16 MiB mock HTTP transfer are separate measurements.",
+  "platform": {
+    "system": "Linux",
+    "architecture": "x86_64",
+    "cpu": "AMD EPYC 9654",
+    "python": "3.11.15",
+    "packages": {
+      "datasets": "5.1.0",
+      "Pillow": "12.3.0",
+      "numpy": "2.4.6",
+      "pyarrow": "24.0.0",
+      "pydantic": "2.14.2",
+      "httpx": "0.28.1"
+    }
+  },
+  "common_output": {
+    "count": 48,
+    "side": 512,
+    "warmups": 1,
+    "verification": {
+      "valid": true,
+      "status": "complete",
+      "counts": {
+        "train": 40,
+        "validation": 4,
+        "test": 4
+      },
+      "schema_version": 2,
+      "audit_verified": true,
+      "images_loaded": 48
+    },
+    "artifacts_sha256": "e65bbc3ebfc48b91014306ec710db4ac37222d1440a108ffaa948675289f9e43",
+    "transfer_sha256": "a06c26cbac8b80704f420222dae5658b88ff2da96702d12ef7a4223e9361f7c1"
+  },
+  "seconds_q1_median_q3_inclusive": {
+    "base": {
+      "build": [
+        3.081611,
+        3.12536,
+        3.234555
+      ],
+      "verify": [
+        0.894631,
+        0.921424,
+        0.943545
+      ],
+      "mock_get": [
+        0.181497,
+        0.194961,
+        0.213068
+      ]
+    },
+    "updated": {
+      "build": [
+        1.634001,
+        1.672023,
+        1.700295
+      ],
+      "verify": [
+        0.633549,
+        0.644715,
+        0.679773
+      ],
+      "mock_get": [
+        0.033031,
+        0.041329,
+        0.049576
+      ]
+    }
+  },
+  "blocks": [
+    {
+      "revision": "base",
+      "card_sha256": "315c3a8b086edcf287275a7ec537455c16ed7edac7bd14b904719bf3fbd37cbc",
+      "seconds": [
+        {
+          "build": 3.229680139,
+          "verify": 0.901025664,
+          "mock_get": 0.229444454
+        },
+        {
+          "build": 3.036951051,
+          "verify": 0.862000834,
+          "mock_get": 0.167678088
+        },
+        {
+          "build": 2.970827563,
+          "verify": 0.874970776,
+          "mock_get": 0.178312515
+        },
+        {
+          "build": 3.136351157,
+          "verify": 0.892499943,
+          "mock_get": 0.192913555
+        },
+        {
+          "build": 3.314779952,
+          "verify": 1.014189841,
+          "mock_get": 0.160437456
+        }
+      ]
+    },
+    {
+      "revision": "updated",
+      "card_sha256": "600b13b60ec6770c35c11ec2f2e3a280ef617f6fbdfaaa9fe1761e2bd5ca4a3e",
+      "seconds": [
+        {
+          "build": 1.657502456,
+          "verify": 0.776800782,
+          "mock_get": 0.058871134
+        },
+        {
+          "build": 1.650494785,
+          "verify": 0.64119939,
+          "mock_get": 0.025221644
+        },
+        {
+          "build": 1.686542698,
+          "verify": 0.62519226,
+          "mock_get": 0.026502244
+        },
+        {
+          "build": 1.579882803,
+          "verify": 0.631380201,
+          "mock_get": 0.040484827
+        },
+        {
+          "build": 1.616087903,
+          "verify": 0.627057095,
+          "mock_get": 0.031665195
+        }
+      ]
+    },
+    {
+      "revision": "updated",
+      "card_sha256": "600b13b60ec6770c35c11ec2f2e3a280ef617f6fbdfaaa9fe1761e2bd5ca4a3e",
+      "seconds": [
+        {
+          "build": 1.688851531,
+          "verify": 0.838575475,
+          "mock_get": 0.05022161
+        },
+        {
+          "build": 1.704109766,
+          "verify": 0.648230471,
+          "mock_get": 0.047640227
+        },
+        {
+          "build": 1.828474126,
+          "verify": 0.688880447,
+          "mock_get": 0.067723549
+        },
+        {
+          "build": 1.628503657,
+          "verify": 0.652451958,
+          "mock_get": 0.037130145
+        },
+        {
+          "build": 1.745167472,
+          "verify": 0.640056219,
+          "mock_get": 0.042172953
+        }
+      ]
+    },
+    {
+      "revision": "base",
+      "card_sha256": "315c3a8b086edcf287275a7ec537455c16ed7edac7bd14b904719bf3fbd37cbc",
+      "seconds": [
+        {
+          "build": 3.2361793,
+          "verify": 0.916476357,
+          "mock_get": 0.218028697
+        },
+        {
+          "build": 3.114368125,
+          "verify": 0.943909211,
+          "mock_get": 0.191048845
+        },
+        {
+          "build": 3.093581955,
+          "verify": 0.926370681,
+          "mock_get": 0.260817496
+        },
+        {
+          "build": 3.077620073,
+          "verify": 0.952171813,
+          "mock_get": 0.197008895
+        },
+        {
+          "build": 3.345332462,
+          "verify": 0.942454121,
+          "mock_get": 0.198184438
+        }
+      ]
+    }
+  ]
+}

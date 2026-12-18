@@ -67,6 +67,8 @@ def main(argv=None):
     run.add_argument("--config")
     run.add_argument("--run-dir", type=Path)
     run.add_argument("--resume", action="store_true")
+    run.add_argument("--evidence-first", action="store_true",
+                     help="Skip visual review for conclusive evidence rejections (incompatible with revision)")
     run.add_argument("--target", type=int)
     run.add_argument("--language")
     run.add_argument("--modality")
@@ -78,6 +80,11 @@ def main(argv=None):
     check.add_argument("--config")
     verify = sub.add_parser("verify", help="Validate hashes, splits, images, and framework files")
     verify.add_argument("dataset", type=Path)
+    overlap = sub.add_parser("audit-overlap", help="Compare verified QA or RRG splits using aggregate counts")
+    overlap.add_argument("dataset", type=Path)
+    overlap.add_argument("--compare", type=Path, help="Also compare a second verified package")
+    overlap.add_argument("--pixels", action="store_true", help="Recompute exact PNG/JPEG pixel identities")
+    overlap.add_argument("--workers", type=int, help="Pixel decoding processes (automatic up to 4, use 1 for serial)")
     rrg = sub.add_parser("rrg", help="Audit report-generation datasets and test preprocessing")
     rrg_sub = rrg.add_subparsers(dest="rrg_command", required=True)
     rrg_verify = rrg_sub.add_parser("verify", help="Verify RRG release contents and split integrity")
@@ -485,6 +492,18 @@ def main(argv=None):
             from .export import verify_export
             result = verify_export(arguments.dataset)
             code = 0
+        elif arguments.command == "audit-overlap":
+            from .package_audit import audit_overlap
+            if arguments.workers is not None and (not arguments.pixels or arguments.workers < 1):
+                raise ValueError("Use --workers with --pixels and a positive integer")
+            try:
+                result = audit_overlap(arguments.dataset, arguments.compare, pixels=arguments.pixels,
+                                       workers=arguments.workers)
+            except (ValueError, RuntimeError, OSError, KeyError, TypeError, IndexError, AttributeError) as exc:
+                # Detailed validation errors can contain source text, names or paths.
+                raise ValueError("Overlap audit failed. Run verify locally on each supported QA or RRG package. "
+                                 "Use --pixels only for PNG/JPEG images.") from exc
+            code = 2 if result["cross_split_pairs_with_overlap"] else 0
         elif arguments.command == "rrg":
             if arguments.rrg_command == "verify":
                 from .rrg import verify_report_release
@@ -898,7 +917,7 @@ def main(argv=None):
                            overrides={"target_count": arguments.target, "language": arguments.language,
                                       "modality": arguments.modality, "disease": arguments.disease,
                                       "population": arguments.population},
-                           resume=arguments.resume)
+                           resume=arguments.resume, evidence_first=arguments.evidence_first)
             code = 0 if result["status"] == "complete" else 2
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return code

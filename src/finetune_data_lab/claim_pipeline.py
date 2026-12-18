@@ -7,9 +7,9 @@ import unicodedata
 from pathlib import Path
 
 from .ai import BudgetExceeded, ModelError
-from .claim_quality import (AcceptedClaimSample, ClaimJudgment, GenerationClaim,
-                            combine_claim_judgments, resolve_proposal, validate_claim_judgment,
+from .claim_quality import (combine_claim_judgments, resolve_proposal, validate_claim_judgment,
                             claim_types, claim_modalities_sufficient, CLINICAL_CLAIM_QUALITY_VERSION)
+from .evidence_gate import check_policy, early_rejection
 from .models import EvidenceRecord, Settings, TaskSpec
 from .storage import digest, read_json, write_json
 
@@ -216,10 +216,11 @@ def _figure_selection(record, eligible, settings):
 
 
 def process_claim_record(record: EvidenceRecord, task: TaskSpec, settings: Settings, runner,
-                         progress_path: Path | None = None) -> dict:
+                         progress_path: Path | None = None, *, evidence_first: bool = False) -> dict:
     runtime = claim_runtime(settings.qa_contract)
     types = runtime["types"]
     policy = getattr(settings, "generation_policy", "legacy")
+    judge_policy = check_policy(evidence_first, policy)
     if policy != "legacy":
         claim_prompt_version(policy, settings.qa_contract)  # Unknown policies never fall back to legacy.
         return _process_conservative_record(record, task, settings, runner, progress_path)
@@ -264,6 +265,8 @@ def process_claim_record(record: EvidenceRecord, task: TaskSpec, settings: Setti
             "same_encounter": "not_established", "same_lesion": "not_established"}
     if progress_path is not None and progress_path.exists():
         event = read_json(progress_path)
+        if event.get("judge_policy") != judge_policy:
+            raise ValueError("Claim checkpoint judge policy changed")
         if settings.figure_policy != "off" and event.get("whole_figure_gate_sha256") != record.metadata["whole_figure_gate"]["receipt_sha256"]:
             raise ValueError("claim_whole_figure_progress_identity_mismatch")
         if "claim_generation_contract" in event:
@@ -275,6 +278,8 @@ def process_claim_record(record: EvidenceRecord, task: TaskSpec, settings: Setti
         event = {"stage": "record_complete", "evidence_id": record.id, "next_pair": 0,
                  "generated": generated.model_dump(mode="json"), "accepted": [], "rejected": [],
                  "eligible_image_indices": eligible}
+        if judge_policy:
+            event["judge_policy"] = judge_policy
         if settings.figure_policy != "off":
             event["whole_figure_gate_sha256"] = record.metadata["whole_figure_gate"]["receipt_sha256"]
 
@@ -306,6 +311,10 @@ def process_claim_record(record: EvidenceRecord, task: TaskSpec, settings: Setti
         try:
             evidence = runner.structured("evidence_judge", runtime["evidence_judge"],
                 json.dumps(evidence_input, ensure_ascii=False), types["judgment"])
+            if evidence_first and (rejection := early_rejection(qa, evidence)):
+                event["rejected"].append(rejection)
+                checkpoint(index)
+                continue
             visual = runner.structured("visual_judge", runtime["visual_judge"],
                 json.dumps(visual_input, ensure_ascii=False), types["judgment"], images=chosen)
         except ModelError:

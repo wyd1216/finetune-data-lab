@@ -10,12 +10,14 @@ from typing import Callable
 from .ai import BudgetExceeded, ConfigurationError, ModelError, ModelRunner
 from .codex_backend import CodexRunner
 from .btxrd_quality import QUALITY_GATE_VERSION
-from .export import export_dataset, verify_export
+from .evidence_gate import check_policy, early_rejection
+from .export import publish_dataset, verify_export
 from .inference import InstrumentedRunner, public_model_provenance
 from .models import AcceptedSample, EvidenceRecord, Generation, Judgment, Settings, TaskSpec
-from .quality import exclude_benchmark_groups, group_and_split, normalize_records, validate_qa
+from .quality import normalize_records, validate_qa
 from .scheduling import SCHEDULING_VERSION, round_robin_source_groups
-from .sources import SOURCE_POLICY_VERSION, collect_sources
+from .source_isolation import VERSION as ISOLATION_VERSION, partition_sources, reserved_bytes
+from .sources import SOURCE_POLICY_VERSION, collect_sources, validate_hf_partition
 from .storage import RunLock, append_event, digest, read_events, read_json, write_json
 
 PROMPT_VERSION = "medical-vqa-6"
@@ -106,8 +108,9 @@ def combine_judgments(evidence: Judgment, visual: Judgment) -> Judgment:
 def build(description: str, settings: Settings, root: Path, *, overrides: dict | None = None,
           resume: bool = False, runner=None, collector: Callable = collect_sources,
           validation_mode: str = "live", input_provenance: dict | None = None,
-          fixed_task: TaskSpec | None = None) -> dict:
+          fixed_task: TaskSpec | None = None, evidence_first: bool = False) -> dict:
     root = Path(root).resolve()
+    judge_policy = check_policy(evidence_first, settings.generation_policy)
     overrides = {k: v for k, v in (overrides or {}).items() if v is not None}
     forbidden = set(overrides) - {"target_count", "language", "modality", "disease", "population",
                                   "include_terms", "exclude_terms"}
@@ -119,10 +122,7 @@ def build(description: str, settings: Settings, root: Path, *, overrides: dict |
                 or any(getattr(fixed_task, key) != value for key, value in overrides.items())):
             raise ValueError("Fixed task must match the description and overrides of a medical task")
     benchmark = read_json(Path(settings.benchmark_manifest)) if settings.benchmark_manifest else None
-    if benchmark is not None:
-        # Validate even an empty collection before a model call; never silently
-        # disable a configured benchmark exclusion when its manifest is invalid.
-        exclude_benchmark_groups([], benchmark)
+    protected = reserved_bytes(benchmark) if settings.benchmark_manifest else set()
     settings_payload = settings.model_dump(mode="json")
     if settings.qa_contract == "legacy":
         # Preserve fingerprints for historical/default runs; the new opt-in
@@ -163,13 +163,23 @@ def build(description: str, settings: Settings, root: Path, *, overrides: dict |
         request["fixed_task"] = fixed_task.model_dump(mode="json")
     if benchmark is not None:
         request["benchmark_manifest_sha256"] = digest(benchmark)
+    if judge_policy:
+        request["judge_policy"] = judge_policy
     fingerprint = digest(request)
     with RunLock(root):
         invocation = root / "invocation.json"
         if invocation.exists():
             if not resume:
                 raise ValueError("Run exists; use --resume or choose a new --run-dir")
-            if read_json(invocation)["fingerprint"] != fingerprint:
+            previous = read_json(invocation)
+            if previous.get("source_policy_version") == "public-sources-10" and (root / "dataset").exists():
+                # Verify a completed historical release under its original
+                # identity. Never continue generation under a changed graph.
+                request["source_policy_version"] = "public-sources-10"
+                if "collection_contract" in request:
+                    request["collection_contract"] = previous.get("collection_contract")
+                fingerprint = digest(request)
+            if previous != request | {"fingerprint": fingerprint}:
                 raise ValueError("Resume requires the same task, configuration, and prompt version")
         else:
             write_json(invocation, request | {"fingerprint": fingerprint})
@@ -181,6 +191,11 @@ def build(description: str, settings: Settings, root: Path, *, overrides: dict |
             published = read_json(root / "dataset" / "report.json")["metadata"]
             if published.get("config_fingerprint") != fingerprint:
                 raise ValueError("Published output belongs to a different run")
+            receipt = published.get("collection_receipt", {})
+            if "collection_contract" in request and receipt.get("connector") == "pmc" and (
+                    receipt.get("implementation") != request["collection_contract"]
+                    or receipt.get("source_policy_version") != request["source_policy_version"]):
+                raise ValueError("Published collection receipt differs from the original source policy")
             result = {"status": verification["status"],
                       "accepted_count": published["accepted_count"],
                       "target_count": published["target_count"],
@@ -209,7 +224,8 @@ def build(description: str, settings: Settings, root: Path, *, overrides: dict |
             else:
                 write_json(provenance_path, provenance)
             return _execute(description, settings, root, overrides, runner, collector,
-                            fingerprint, validation_mode, benchmark, input_provenance, fixed_task)
+                            fingerprint, validation_mode, benchmark, input_provenance, fixed_task,
+                            judge_policy, protected)
         except (ConfigurationError, BudgetExceeded, ModelError, ValueError, RuntimeError) as exc:
             # Messages from source and model adapters are redacted; never serialize credentials.
             write_json(root / "failure.json", {"status": "failed", "type": type(exc).__name__,
@@ -221,7 +237,7 @@ def build(description: str, settings: Settings, root: Path, *, overrides: dict |
 
 
 def _execute(description, settings, root, overrides, runner, collector, fingerprint, validation_mode,
-             benchmark=None, input_provenance=None, fixed_task=None):
+             benchmark=None, input_provenance=None, fixed_task=None, judge_policy=None, protected=None):
     task_path = root / "task.json"
     if task_path.exists():
         task = TaskSpec.model_validate(read_json(task_path))
@@ -259,14 +275,13 @@ def _execute(description, settings, root, overrides, runner, collector, fingerpr
         collection_receipt = collector.verify_receipt(task, settings, root / "sources", records, source_issues)
     raw_record_count = len(records)
     started = monotonic()
-    records, rejected = normalize_records(records, settings.cleaner)
-    normalized_record_count = len(records)
-    benchmark_issues = []
-    if benchmark is not None:
-        records, benchmark_issues = exclude_benchmark_groups(records, benchmark)
-        rejected.extend(benchmark_issues)
-    split_issues = []
-    records = group_and_split(records, seed=settings.seed, ratios=settings.split_ratios, conflicts=split_issues)
+    for record in records:
+        validate_hf_partition(record)
+    clean, rejected = normalize_records(records, settings.cleaner)
+    normalized_record_count = len(clean)
+    records, benchmark_issues, split_issues, retained_links = partition_sources(
+        records, clean, settings, benchmark, protected)
+    rejected.extend(benchmark_issues)
     records = round_robin_source_groups(records)
     if settings.qa_contract != "legacy":
         from .case_phase import build_phase_receipt
@@ -283,6 +298,7 @@ def _execute(description, settings, root, overrides, runner, collector, fingerpr
     rejected.extend(split_issues)
     append_event(root / "pipeline_events.jsonl", {"stage": "normalization_grouping",
                  "elapsed_seconds": round(monotonic() - started, 6)})
+    started = monotonic()
     write_json(root / "records.json", [r.model_dump(mode="json") for r in records])
     write_json(root / "normalization_issues.json", rejected)
     journal = root / "decisions.jsonl"
@@ -330,7 +346,8 @@ def _execute(description, settings, root, overrides, runner, collector, fingerpr
                     event = {"stage": "record_complete", "evidence_id": record.id, "accepted": [],
                              "rejected": [{"reason": "cohort_" + cohort_status}]}
                 else:
-                    event = process_record(record, task, settings, runner, progress_path=progress)
+                    event = process_record(record, task, settings, runner, progress_path=progress,
+                                           evidence_first=bool(judge_policy))
             except BudgetExceeded as exc:
                 stop_reason = "model_limit_reached"
                 append_event(journal, {"stage": "run_stopped", "reason": str(exc)})
@@ -372,6 +389,8 @@ def _execute(description, settings, root, overrides, runner, collector, fingerpr
         reason_counts.update(r["reason"] for r in event["rejected"])
         if record.id not in decisions and stop_after_record:
             break
+    append_event(root / "pipeline_events.jsonl", {"stage": "record_processing",
+                 "elapsed_seconds": round(monotonic() - started, 6)})
     status = "complete" if len(accepted) >= task.target_count and any(
         sample.split == "train" for sample in accepted) else "partial"
     model_usage = runner.stats
@@ -384,8 +403,12 @@ def _execute(description, settings, root, overrides, runner, collector, fingerpr
     quality_accepted_count = sum(len(e["accepted"]) for e in processed_events)
     rejected_pairs = sum("qa" in item for event in processed_events for item in event["rejected"])
     gate_failures = Counter()
+    skipped_visual = 0
     for event in processed_events:
         for item in event["rejected"]:
+            if item.get("visual_review") == "not_requested":
+                skipped_visual += 1
+                gate_failures.update(item["evidence_failures"])
             if item.get("reason") == "quality_gate_failed":
                 if settings.qa_contract != "legacy":
                     from .claim_quality import claim_types, combine_claim_judgments
@@ -407,6 +430,8 @@ def _execute(description, settings, root, overrides, runner, collector, fingerpr
             "btxrd": read_json(root / "sources" / "btxrd-v1" / "selection_report.json")
         } if (root / "sources" / "btxrd-v1" / "selection_report.json").exists() else {},
         "scheduling_version": SCHEDULING_VERSION,
+        "isolation_policy": ISOLATION_VERSION,
+        "source_groups_with_rejected_members": retained_links,
         "discovery_searches": read_events(root / "sources" / "discovery_searches.jsonl"),
         "configured_limits": {"model_calls": settings.max_model_calls,
             "reported_tokens": settings.max_total_tokens, "retries": settings.retries,
@@ -437,6 +462,8 @@ def _execute(description, settings, root, overrides, runner, collector, fingerpr
         "cost_usd_per_accepted": (model_usage["cost_usd"] / len(accepted)
             if accepted and model_usage.get("cost_usd") is not None else None),
     }
+    if judge_policy:
+        metrics.update(judge_policy=judge_policy, visual_reviews_skipped=skipped_visual)
     stage_metrics = {}
     for event in read_events(root / "pipeline_events.jsonl"):
         stage_metrics[event["stage"]] = stage_metrics.get(event["stage"], 0) + event["elapsed_seconds"]
@@ -507,6 +534,7 @@ def _execute(description, settings, root, overrides, runner, collector, fingerpr
         write_json(root / "records.json", [r.model_dump(mode="json") for r in records])
     write_json(root / "summary.json", metadata | {"accepted_count": len(accepted)})
     output = root / "dataset"
+    started = monotonic()
     if output.exists():
         # A crash after atomic publication must not replace the published version.
         verification = verify_export(output)
@@ -514,9 +542,10 @@ def _execute(description, settings, root, overrides, runner, collector, fingerpr
         if published.get("metadata", {}).get("config_fingerprint") != fingerprint:
             raise ValueError("Published output belongs to a different run")
     else:
-        export_dataset(accepted, records, output, metadata,
-                       audit_records=[audited[sample.id] for sample in accepted])
-        verification = verify_export(output)
+        _, verification = publish_dataset(accepted, records, output, metadata,
+                                          audit_records=[audited[sample.id] for sample in accepted])
+    append_event(root / "pipeline_events.jsonl", {"stage": "delivery",
+                 "elapsed_seconds": round(monotonic() - started, 6)})
     result = {"status": status, "accepted_count": len(accepted), "target_count": task.target_count,
               "stop_reason": stop_reason, "dataset": str(output), "verification": verification,
               "validation_mode": validation_mode, "model_usage": runner.stats}
@@ -525,22 +554,27 @@ def _execute(description, settings, root, overrides, runner, collector, fingerpr
 
 
 def process_record(record: EvidenceRecord, task: TaskSpec, settings: Settings, runner,
-                   progress_path: Path | None = None) -> dict:
+                   progress_path: Path | None = None, *, evidence_first: bool = False) -> dict:
     if settings.qa_contract != "legacy":
         from .claim_pipeline import process_claim_record
-        return process_claim_record(record, task, settings, runner, progress_path)
+        return process_claim_record(record, task, settings, runner, progress_path, evidence_first=evidence_first)
+    judge_policy = check_policy(evidence_first, settings.generation_policy)
     raw = record.evidence
     user = {"task": task.model_dump(mode="json"), "evidence_id": record.id,
             "evidence": raw, "max_pairs": settings.pairs_per_record}
     import json
     if progress_path is not None and progress_path.exists():
         event = read_json(progress_path)
+        if event.get("judge_policy") != judge_policy:
+            raise ValueError("QA checkpoint judge policy changed")
         generated = Generation.model_validate(event["generated"], strict=True)
     else:
         generated = runner.structured("generator", GENERATOR, json.dumps(user, ensure_ascii=False),
                                      Generation, images=record.images)
         event = {"stage": "record_complete", "evidence_id": record.id, "next_pair": 0,
                  "generated": generated.model_dump(mode="json"), "accepted": [], "rejected": []}
+        if judge_policy:
+            event["judge_policy"] = judge_policy
     def checkpoint(index):
         event["next_pair"] = index + 1
         if progress_path is not None:
@@ -562,6 +596,10 @@ def process_record(record: EvidenceRecord, task: TaskSpec, settings: Settings, r
         try:
             evidence = runner.structured("evidence_judge", EVIDENCE_JUDGE, json.dumps(evidence_input, ensure_ascii=False),
                                          Judgment)
+            if evidence_first and (rejection := early_rejection(qa, evidence)):
+                event["rejected"].append(rejection)
+                checkpoint(index)
+                continue
             visual_input = {"task": evaluation_task(task), "question": qa.question, "answer": qa.answer}
             visual = runner.structured("visual_judge", VISUAL_JUDGE, json.dumps(visual_input, ensure_ascii=False),
                                        Judgment, images=record.images)

@@ -406,3 +406,124 @@ def test_changed_source_quality_version_cannot_resume_before_any_model_call(tmp_
     with pytest.raises(ValueError, match='Resume requires'):
         build_fixture(root, runner, resume=True)
     assert runner.requests == []
+
+
+def test_publication_verifies_once_and_resume_still_detects_byte_changes(tmp_path, monkeypatch):
+    from finetune_data_lab import export, quality
+
+    inspections, verifications = [], []
+    original = quality.inspect_image_bytes
+    verify = export.verify_export
+
+    def inspect(*args, **kwargs):
+        inspections.append(True)
+        return original(*args, **kwargs)
+
+    def verify_once(path):
+        verifications.append(path)
+        return verify(path)
+
+    monkeypatch.setattr(quality, "inspect_image_bytes", inspect)
+    monkeypatch.setattr(export, "verify_export", verify_once)
+    monkeypatch.setattr(pipeline, "verify_export", verify_once)
+    root = tmp_path / "run"
+    first = build_fixture(root)
+    assert len(verifications) == 1 and verifications[0].name.startswith(".dataset.staging-")
+    assert first["verification"]["images_loaded"] == 1
+    before = len(inspections)
+    original_events = (root / "pipeline_events.jsonl").read_bytes()
+    assert build_fixture(root, resume=True) == first
+    assert (root / "pipeline_events.jsonl").read_bytes() == original_events
+    assert verifications[1] == root / "dataset" and len(inspections) == before + 1
+    events = read_events(root / "pipeline_events.jsonl")
+    assert [event["stage"] for event in events] == [
+        "collection", "normalization_grouping", "record_processing", "delivery"]
+    assert all(event["elapsed_seconds"] >= 0 for event in events)
+    next((root / "dataset/images").iterdir()).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="checksum"):
+        build_fixture(root, resume=True)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("evidence_supported", False), ("task_relevant", False), ("answer_consistent", False),
+    ("question_quality", 3), ("question_quality", 4), ("visually_answerable", False),
+])
+def test_evidence_first_preserves_verdict_and_skips_only_conclusive_failures(tmp_path, field, value):
+    class Reviewer(StubRunner):
+        def structured(self, role, *args, **kwargs):
+            result = super().structured(role, *args, **kwargs)
+            if role == "evidence_judge":
+                return result.model_copy(update={field: value})
+            return result
+
+    default, gated = Reviewer(), Reviewer()
+    baseline = build_fixture(tmp_path / "default", default)
+    root = tmp_path / "gated"
+    result = build_fixture(root, gated, evidence_first=True)
+    assert baseline["verification"] == result["verification"]
+    assert (tmp_path / "default/dataset/accepted.jsonl").read_bytes() == (root / "dataset/accepted.jsonl").read_bytes()
+    assert len([r for r in default.requests if r["role"] == "visual_judge"]) == 1
+    skipped = field != "visually_answerable" and value != 4
+    assert len([r for r in gated.requests if r["role"] == "visual_judge"]) == int(not skipped)
+    metrics = read_json(root / "dataset/report.json")["metadata"]["pipeline_metrics"]
+    assert metrics["visual_reviews_skipped"] == int(skipped)
+    assert metrics["judge_policy"] == "evidence-first-1"
+    if skipped:
+        decision = read_events(root / "decisions.jsonl")[0]["rejected"][0]
+        assert "visual_judgment" not in decision and decision["visual_review"] == "not_requested"
+        assert metrics["quality_gate_failure_counts"] == {field: 1}
+    else:
+        assert result["accepted_count"] == 1
+    assert build_fixture(root, resume=True, evidence_first=True) == result
+    with pytest.raises(ValueError, match="Resume"):
+        build_fixture(root, resume=True)
+
+
+def test_evidence_first_still_requires_visual_approval(tmp_path):
+    result = build_fixture(tmp_path / "run", StubRunner(reject_visual=True), evidence_first=True)
+    assert result["accepted_count"] == 0
+    metrics = read_json(tmp_path / "run/dataset/report.json")["metadata"]["pipeline_metrics"]
+    assert metrics["visual_reviews_skipped"] == 0
+    assert metrics["quality_gate_failure_counts"] == {"visually_answerable": 1}
+
+
+def test_only_completed_old_source_policy_can_be_reverified(tmp_path, monkeypatch):
+    done, interrupted = tmp_path / "done", tmp_path / "interrupted"
+    with monkeypatch.context() as old:
+        old.setattr(pipeline, "SOURCE_POLICY_VERSION", "public-sources-10")
+        result = build_fixture(done)
+        with pytest.raises(RuntimeError, match="Simulated interruption"):
+            build_fixture(interrupted, StubRunner(crash_generation=True))
+    invocation = done / "invocation.json"
+    before = invocation.read_bytes()
+    assert build_fixture(done, resume=True) == result
+    assert invocation.read_bytes() == before
+    runner = StubRunner()
+    with pytest.raises(ValueError, match="Resume"):
+        build_fixture(interrupted, runner, resume=True)
+    with pytest.raises(ValueError, match="Resume"):
+        build_fixture(done, runner, resume=True, overrides={"target_count": 2})
+    write_json(invocation, read_json(invocation) | {"description": "unbound input"})
+    with pytest.raises(ValueError, match="Resume"):
+        build_fixture(done, runner, resume=True)
+    assert runner.requests == []
+
+
+def test_collected_official_split_mismatch_blocks_generation(tmp_path):
+    def collector(*args):
+        records, issues = collect_fixture(*args)
+        records[0].source = "huggingface"
+        records[0].metadata["original_split"] = "holdout"
+        return records, issues
+
+    runner = StubRunner()
+    with pytest.raises(ValueError, match="official split"):
+        pipeline.build(DESCRIPTION, config(), tmp_path, collector=collector, runner=runner, validation_mode="fixture")
+    assert [r["role"] for r in runner.requests] == ["planner"]
+
+
+def test_demo_card_identifies_synthetic_data_and_fixed_responses(tmp_path):
+    build_fixture(tmp_path)
+    card = (tmp_path / "dataset/README.md").read_text()
+    assert "Synthetic QA" in card and "fixed responses" in card
+    assert "Real source images" not in card and "AI generated" not in card

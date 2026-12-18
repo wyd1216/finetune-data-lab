@@ -34,6 +34,18 @@ uv run --locked pytest -q \
 
 若有 Quarto CLI，运行 `make docs`。构建检查索引、书内路径与锚点。`docs/_book/` 是本地生成物。CI 的各个依赖环境存在相同用例，按环境查看跳过项和失败原因，勿把通过数相加。
 
+### 审查效率和隔离规则
+
+运行合成演示后，可用下列命令了解阶段耗时、包内分区和独立验包成本。[独立审查记录](docs/archive/evaluation/INDEPENDENT_REVIEW_2026_12.md)给出基线提交、反例、同机交替运行命令与适用范围。[计时原始值](validation/offline-benchmark.json)可独立重算，性能没有跨机器固定阈值。
+
+```sh
+uv run --locked python scripts/profile_pipeline.py runs/my-first-demo
+uv run --locked finetune-data audit-overlap runs/my-first-demo/dataset --pixels
+uv run --locked python scripts/benchmark_offline.py
+uv run --locked pytest -q tests/test_source_isolation.py tests/test_rrg_integrity.py \
+  tests/test_network_download.py tests/test_package_audit.py tests/test_performance_tools.py
+```
+
 ## L2 · 对照一份已获授权的材料
 
 下面三组命令相互独立。`--package` 仅核对 manifest、summary 及摘要的绑定。`--report` 另核对**原始**框架回执文件摘要、清单归属和汇总字段，可省略。新跑回执会包含不同耗时和路径，需按指标比较。要核对逐文件内容，继续执行对应的 `rrg verify`。
@@ -57,6 +69,8 @@ uv run --locked finetune-data rrg verify "$dev"
 - **开发集** 需要配套回执。预期 `train=0, validation=104, test=0`。HME 和 DHA 的参考定义不同，分来源报告。评估资产及衍生物不得用于训练。
 
 缺少材料时记录“无法复验”及缺项。摘要不匹配时记录版本差异，保留原件，不用新生成的摘要替代基准。
+
+有多个授权包时，在上面赋值的同一终端执行 `uv run --locked finetune-data audit-overlap "$v3" --compare "$dev" --pixels`。再比较 `"$v2"` 与 `"$v3"` 检查版本重用。返回汇总且退出码为 2 表示跨分区有交集，验包失败时退出码为 1。只比较同名训练分区时，即使图像完全重复也要阅读交集数。患者交集 `null` 表示缺少可比身份。详见[指标释义](docs/review.qmd)。
 
 ## L3 · 把工程结论和科研结论分开记录
 

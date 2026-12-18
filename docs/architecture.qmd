@@ -24,10 +24,11 @@ flowchart TB
 | 环节 | 主要实现 | 可观察的决定 |
 |---|---|---|
 | 解析与规划 | `cli.py`、`models.py`、`pipeline.py` | 装载配置，检查任务约束并记录本次运行的指纹 |
-| 采集与规范化 | `sources.py`、`quality.py` | 选择许可与格式允许的来源，核对图文关系、解码及身份，记录无法使用的原因 |
-| 开放问答 | `pipeline.py`、`inference.py`、`ai.py`、`codex_backend.py` | 分配来源、生成问题与引句，分别检查文字依据和视觉可答性 |
+| 采集与规范化 | `sources.py`、`quality.py`、`source_isolation.py` | 核对许可、图文关系、官方划分和图像身份。保留被拒记录影响的分组关系 |
+| 开放问答 | `pipeline.py`、`evidence_gate.py`、`inference.py`、`ai.py`、`codex_backend.py` | 分配来源、生成问题与引句，分别检查文字依据和视觉可答性。可选提前拒绝并记录未调用的评审 |
 | 来源配方 | `chestxdet.py`、`btxrd_instances.py`、`source_detection.py` | 从来源词表、图形和明确对照得到有范围限制的监督 |
-| 交付与验收 | `export.py`、`rrg.py`、`framework_validation.py` | 按包类型验证文件与关联，按需调用外部框架执行预处理 |
+| 交付与验收 | `export.py`、`rrg.py`、`package_files.py`、`framework_validation.py` | 按包类型验证文件与关联，按需调用外部框架执行预处理 |
+| 只读审计 | `package_audit.py`、`scripts/profile_pipeline.py` | 对已验包的交付行计算身份交集和文本分布，或从已有日志统计耗时与未执行的评审 |
 
 新配方从 `scripts/` 中相应的构建脚本或 CLI 子命令进入。不同版本的依赖和回放范围见[配方兼容性](archive/design/RECIPE_COMPATIBILITY.md)。
 

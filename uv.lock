@@ -534,6 +534,7 @@ dependencies = [
     { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "pillow" },
+    { name = "pyarrow" },
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
@@ -575,6 +576,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=11,<13" },
     { name = "py-data-juicer", marker = "extra == 'curation'", specifier = ">=1.4,<3" },
     { name = "py-data-juicer", marker = "extra == 'engines'", specifier = ">=1.4,<3" },
+    { name = "pyarrow", specifier = ">=15" },
     { name = "pydantic", specifier = ">=2.14.2,<3" },
     { name = "pydicom", marker = "extra == 'ct'", specifier = "==3.0.2" },
     { name = "pyyaml", specifier = ">=6,<7" },

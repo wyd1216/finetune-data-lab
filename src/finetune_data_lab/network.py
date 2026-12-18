@@ -11,11 +11,14 @@ import ipaddress
 import json
 import socket
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
+from typing import Self
 from urllib.parse import urljoin, urlsplit
 
 import httpx
+
+from .storage import write_json
 
 
 class FetchError(RuntimeError):
@@ -38,9 +41,9 @@ class Fetcher:
     and resolver; the production path always performs the DNS check.
     """
 
-    HOSTS = {"huggingface.co", "datasets-server.huggingface.co", "eutils.ncbi.nlm.nih.gov",
-             "pmc-oa-opendata.s3.amazonaws.com", "api.figshare.com", "ndownloader.figshare.com",
-             "s3-eu-west-1.amazonaws.com"}
+    HOSTS = frozenset({"huggingface.co", "datasets-server.huggingface.co", "eutils.ncbi.nlm.nih.gov",
+                       "pmc-oa-opendata.s3.amazonaws.com", "api.figshare.com", "ndownloader.figshare.com",
+                       "s3-eu-west-1.amazonaws.com"})
     SUFFIXES = (".huggingface.co", ".hf.co")
 
     def __init__(self, cache_dir: Path, max_download_bytes: int, retries: int = 2, *,
@@ -58,8 +61,11 @@ class Fetcher:
         self.last_request: dict[str, float] = {}
         self.downloaded = 0
         if self.ledger_path.exists():
-            self.downloaded = int(json.loads(self.ledger_path.read_text())["downloaded_bytes"])
-            if self.downloaded < 0:
+            try:
+                self.downloaded = json.loads(self.ledger_path.read_text())["downloaded_bytes"]
+            except (ValueError, TypeError, KeyError) as exc:
+                raise FetchError("Invalid download ledger") from exc
+            if type(self.downloaded) is not int or self.downloaded < 0:
                 raise FetchError("Invalid download ledger")
         self.client = httpx.Client(transport=transport, follow_redirects=False,
                                   timeout=httpx.Timeout(30, connect=10),
@@ -70,7 +76,7 @@ class Fetcher:
     def close(self) -> None:
         self.client.close()
 
-    def __enter__(self) -> "Fetcher":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *args) -> None:
@@ -94,15 +100,43 @@ class Fetcher:
         except (ValueError, OSError) as exc:
             raise FetchError("Source URL or DNS resolution is invalid") from exc
 
-    def _charge(self, count: int) -> None:
-        self.downloaded += count
-        temporary = self.ledger_path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"downloaded_bytes": self.downloaded}))
-        temporary.replace(self.ledger_path)
+    def _read_body(self, response: httpx.Response, max_bytes: int, write: Callable[[bytes], object]) -> int:
+        """Reserve once before streaming, then settle even an interrupted response.
+
+        This fetcher has one writer per run. A hard process stop leaves a
+        conservative charge, bounded by the smaller of the response and run
+        limits when the server does not supply a length.
+        """
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            raise FetchError("Unexpected compressed HTTP response; identity encoding required")
+        remaining = min(max_bytes, self.limit - self.downloaded)
+        length = self._content_length(response)
+        if remaining < 0 or (length is not None and length > remaining):
+            raise DownloadLimit("Source response exceeds remaining download byte budget")
+        reserved = self.downloaded + (remaining if length is None else length)
+        write_json(self.ledger_path, {"downloaded_bytes": reserved})
+        size = 0
+        try:
+            # Preserve transport chunk boundaries so short failures are charged.
+            stream = [response.content] if response.is_stream_consumed else response.iter_raw()
+            for chunk in stream:
+                size += len(chunk)
+                self.downloaded += len(chunk)
+                if size > remaining:
+                    raise DownloadLimit("Source response exceeds download byte budget")
+                if length is not None and size > length:
+                    raise FetchError("Source Content-Length mismatch")
+                write(chunk)
+            if length is not None and size != length:
+                raise FetchError("Source Content-Length mismatch")
+            return size
+        finally:
+            if self.downloaded != reserved:
+                write_json(self.ledger_path, {"downloaded_bytes": self.downloaded})
 
     def get(self, url: str, *, max_bytes: int = 20_000_000) -> bytes:
         # Validate cache keys too, so an unsafe URL is never accepted from cache.
-        self._validate_url(url)
+        first_host = self._validate_url(url)
         key = hashlib.sha256(url.encode()).hexdigest()
         cached = self.cache_dir / f"{key}.bin"
         sidecar = self.cache_dir / f"{key}.json"
@@ -111,16 +145,17 @@ class Fetcher:
             if cached.stat().st_size > max_bytes:
                 raise DownloadLimit("Cached response exceeds per-response byte limit")
             data = cached.read_bytes()
-            if hashlib.sha256(data).hexdigest() != meta["sha256"]:
+            if (not isinstance(meta, dict) or type(meta.get("bytes")) is not int
+                    or meta["bytes"] != len(data) or hashlib.sha256(data).hexdigest() != meta.get("sha256")):
                 raise FetchError("Source cache checksum mismatch")
             return data
-        if self.downloaded >= self.limit:
-            raise DownloadLimit("Run download byte budget exhausted")
         for attempt in range(self.retries + 1):
+            if self.downloaded >= self.limit:
+                raise DownloadLimit("Run download byte budget exhausted")
             current = url
             try:
                 for redirect in range(6):
-                    host = self._validate_url(current)
+                    host = first_host if not attempt and not redirect else self._validate_url(current)
                     delay = self.min_interval - (time.monotonic() - self.last_request.get(host, 0))
                     if delay > 0:
                         self.sleep(delay)
@@ -134,27 +169,15 @@ class Fetcher:
                         if response.status_code in (429, 500, 502, 503, 504):
                             raise httpx.HTTPStatusError("Transient source response", request=response.request,
                                                         response=response)
-                        if response.status_code >= 400:
+                        if response.status_code != 200:
                             raise FetchError(f"Source returned HTTP {response.status_code}")
-                        if response.headers.get("content-encoding", "identity").lower() != "identity":
-                            raise FetchError("Unexpected compressed HTTP response; identity encoding required")
-                        remaining = min(max_bytes, self.limit - self.downloaded)
-                        if self._content_length(response) > remaining:
-                            raise DownloadLimit("Source response exceeds remaining download byte budget")
                         chunks = bytearray()
-                        # Read raw bytes to prevent transparent decompression bombs.
-                        stream = [response.content] if response.is_stream_consumed else response.iter_raw()
-                        for chunk in stream:
-                            self._charge(len(chunk))
-                            if len(chunks) + len(chunk) > max_bytes or self.downloaded > self.limit:
-                                raise DownloadLimit("Source response exceeds download byte budget")
-                            chunks.extend(chunk)
+                        self._read_body(response, max_bytes, chunks.extend)
                         data = bytes(chunks)
                         temporary = cached.with_suffix(".tmp")
                         temporary.write_bytes(data)
                         temporary.replace(cached)
-                        sidecar.write_text(json.dumps({"sha256": hashlib.sha256(data).hexdigest(),
-                                                      "bytes": len(data)}))
+                        write_json(sidecar, {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
                         return data
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
                 if attempt == self.retries:
@@ -169,14 +192,27 @@ class Fetcher:
             raise FetchError("Source returned invalid JSON") from exc
 
     @staticmethod
-    def _content_length(response: httpx.Response) -> int:
+    def _content_length(response: httpx.Response) -> int | None:
+        value = response.headers.get("content-length")
+        if value is None:
+            return None
         try:
-            length = int(response.headers.get("content-length", "0"))
-            if length < 0:
-                raise ValueError("negative length")
-            return length
+            if not value.isascii() or not value.isdecimal():
+                raise ValueError("non-decimal length")
+            return int(value)
         except ValueError as exc:
             raise FetchError("Invalid source Content-Length") from exc
+
+    def _stream_archive(self, response, temporary: Path, max_bytes: int) -> dict:
+        sha, md5 = hashlib.sha256(), hashlib.md5()
+        with temporary.open("wb") as handle:
+            def write(chunk):
+                handle.write(chunk)
+                sha.update(chunk)
+                md5.update(chunk)
+
+            size = self._read_body(response, max_bytes, write)
+        return {"sha256": sha.hexdigest(), "md5": md5.hexdigest(), "bytes": size}
 
     def download(self, url: str, destination: Path, *, max_bytes: int,
                  expected_size: int | None = None, expected_md5: str | None = None) -> Path:
@@ -186,7 +222,7 @@ class Fetcher:
         budget; a retry starts a fresh temporary file. Existing assets are verified
         against their receipt and requested identity before reuse, never replaced.
         """
-        self._validate_url(url)
+        first_host = self._validate_url(url)
         destination = Path(destination)
         sidecar = destination.with_name(destination.name + ".download.json")
         temporary = destination.with_name(destination.name + ".part")
@@ -234,7 +270,7 @@ class Fetcher:
             current = url
             try:
                 for redirect in range(6):
-                    host = self._validate_url(current)
+                    host = first_host if not attempt and not redirect else self._validate_url(current)
                     delay = self.min_interval - (time.monotonic() - self.last_request.get(host, 0))
                     if delay > 0:
                         self.sleep(delay)
@@ -250,29 +286,10 @@ class Fetcher:
                                                        response=response)
                         if response.status_code != 200:
                             raise FetchError(f"Archive source returned HTTP {response.status_code}")
-                        if response.headers.get("content-encoding", "identity").lower() != "identity":
-                            raise FetchError("Unexpected compressed HTTP response; identity encoding required")
-                        length = self._content_length(response)
-                        if length > min(max_bytes, self.limit - self.downloaded):
-                            raise DownloadLimit("Archive exceeds remaining download byte budget")
-                        sha, md5, size = hashlib.sha256(), hashlib.md5(), 0
-                        with temporary.open("wb") as handle:
-                            stream = [response.content] if response.is_stream_consumed else response.iter_raw()
-                            for chunk in stream:
-                                self._charge(len(chunk))
-                                size += len(chunk)
-                                if size > max_bytes or self.downloaded > self.limit:
-                                    raise DownloadLimit("Archive exceeds download byte budget")
-                                handle.write(chunk)
-                                sha.update(chunk)
-                                md5.update(chunk)
-                        actual = {"sha256": sha.hexdigest(), "md5": md5.hexdigest(), "bytes": size}
-                        if length and length != size:
-                            raise FetchError("Archive Content-Length mismatch")
+                        actual = self._stream_archive(response, temporary, max_bytes)
                         validate(actual)
                         # Receipt first: a crash before rename leaves only a
                         # temporary payload, which the next attempt can replace.
-                        from .storage import write_json
                         write_json(sidecar, actual | {"url": url})
                         temporary.replace(destination)
                         return destination

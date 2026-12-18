@@ -496,3 +496,90 @@ def test_dataset_source_isolation_is_preserved_after_connected_grouping(record_f
                'dataset (patient identity unavailable)' for record in output)
     assert all(record.metadata['isolation_granularity'] == 'source_group_and_image' for record in output)
     assert group_and_split(output) == output
+
+
+@pytest.mark.parametrize("split", ["holdout", "test", None])
+def test_hf_original_partition_is_enforced_on_export_and_verification(record_factory, tmp_path, split):
+    record = record_factory("hf", source="huggingface", split="train")
+    record.metadata["original_split"] = split
+    output = tmp_path / "package"
+    with pytest.raises(ValueError, match="official split"):
+        export_dataset([sample(record)], [record], output, {"target_count": 1})
+    assert not output.exists()
+    record.metadata["original_split"] = "Train"
+    export_dataset([sample(record)], [record], output, {"target_count": 1})
+    sources = output / "sources.jsonl"
+    data = json.loads(sources.read_text())
+    data["metadata"]["original_split"] = split
+    sources.write_text(json.dumps(data) + "\n")
+    _rehash(output, sources.name)
+    with pytest.raises(ValueError, match="official split"):
+        verify_export(output)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("human_reviewed", True), ("synthetic_answers", False), ("automatically_evaluated", False),
+    ("accepted_count", True), ("shortfall", 1), ("target_count", 0), ("train", 1.0),
+    ("images", 100), ("sources", True),
+])
+def test_rehashing_cannot_inflate_qa_evidence_or_change_verified_counts(record_factory, tmp_path, field, value):
+    record = record_factory("one", split="train")
+    root = tmp_path / "package"
+    export_dataset([sample(record)], [record], root, {"status": "complete", "target_count": 1})
+    report, manifest = root / "report.json", root / "manifest.json"
+    view = json.loads(report.read_text())
+    receipt = json.loads(manifest.read_text())
+    if field in ("images", "sources"):
+        view[field] = value
+    else:
+        key = "counts" if field == "train" else "metadata"
+        view[key][field] = receipt[key][field] = value
+    report.write_text(json.dumps(view))
+    manifest.write_text(json.dumps(receipt))
+    _rehash(root, report.name)
+    with pytest.raises(ValueError, match="count|claims"):
+        verify_export(root)
+
+
+@pytest.mark.parametrize("change", ["extra_registration", "extra_option"])
+def test_qa_registration_cannot_offer_unverified_loaders(record_factory, tmp_path, change):
+    record = record_factory("one", split="train")
+    root = tmp_path / "package"
+    export_dataset([sample(record)], [record], root, {"status": "complete", "target_count": 1})
+    path = root / "dataset_info.json"
+    registry = json.loads(path.read_text())
+    if change == "extra_registration":
+        registry["unverified"] = {"file_name": "sources.jsonl"}
+    else:
+        registry["medical_vqa_train"]["subset"] = "unspecified"
+    path.write_text(json.dumps(registry))
+    _rehash(root, path.name)
+    with pytest.raises(ValueError, match="registration"):
+        verify_export(root)
+
+
+def test_typed_arrow_images_match_previous_table_and_preserve_optional_columns(record_factory, tmp_path, capsys):
+    from datasets import Dataset, Sequence
+    from datasets import Image as DatasetImage
+
+    first, second = record_factory("one", split="train"), record_factory("two", split="train")
+    mixed = record_factory("mixed", split="train", images=[*second.images, *first.images])
+    root = tmp_path / "qa"
+    export_dataset([sample(first), sample(mixed, identifier="sample-2")], [first, mixed],
+                   root, {"target_count": 2, "status": "complete"})
+    records = [json.loads(line) for line in (root / "trl/train.jsonl").read_text().splitlines()]
+    # A caller using the standalone loader can supply an additional view field.
+    for i, row in enumerate(records):
+        row["example_number"] = i
+    (root / "trl/train.jsonl").write_text("".join(json.dumps(row) + "\n" for row in records))
+    expected = Dataset.from_list([
+        {**row, "images": [str(root / p) for p in row["images"]]} for row in records
+    ]).cast_column("images", Sequence(DatasetImage()))
+    capsys.readouterr()
+    loaded = load_trl_dataset(root)
+    assert "Casting the dataset" not in capsys.readouterr().err
+    assert loaded.features == expected.features
+    assert loaded.data.table.equals(expected.data.table)
+    for row, old_row in zip(loaded, expected, strict=True):
+        assert row["prompt"] == old_row["prompt"] and row["completion"] == old_row["completion"]
+        assert [i.tobytes() for i in row["images"]] == [i.tobytes() for i in old_row["images"]]

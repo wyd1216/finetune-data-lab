@@ -802,3 +802,64 @@ def test_explicit_source_record_quotas_share_global_cap_without_changing_default
         records, issues = collect_sources(task(), cfg, tmp_path / "run", fetcher=client)
     assert visited == expected and issues == []
     assert len(records) == sum(limit for _, limit in expected) <= global_limit
+
+
+def test_hf_unrecognized_splits_never_reach_rows_or_random_partitioning(tmp_path):
+    requested = []
+    names = ["holdout", "calibration", "train_extra", "dev", "", None, "TEST", " valid ", "Train"]
+
+    def handler(request):
+        path = request.url.path
+        if path == "/api/datasets":
+            return httpx.Response(200, json=[{"id": "medical/mixed"}])
+        if path.startswith("/api/datasets/"):
+            return httpx.Response(200, json={"cardData": {"license": "cc0-1.0"}})
+        if path == "/splits":
+            return httpx.Response(200, json={"splits": [{"config": "default", "split": name} for name in names]})
+        if path == "/rows":
+            requested.append(request.url.params["split"])
+            return httpx.Response(200, json={"num_rows_total": 1, "rows": [
+                {"row_idx": 0, "row": {"image": "https://huggingface.co/a.png", "caption": "Image"}}]})
+        return httpx.Response(200, content=png())
+
+    with fetcher(tmp_path, handler) as client:
+        records, issues = collect_sources(task(), settings(), tmp_path / "run", fetcher=client)
+    assert requested == names[-3:]
+    assert [(row.metadata["original_split"], row.split) for row in records] == [
+        ("TEST", "test"), (" valid ", "validation"), ("Train", "train")]
+    assert [item["reason"] for item in issues].count("unsupported_official_split") == 6
+
+
+def test_hf_patient_key_ignores_surrounding_space_and_rejects_boolean_ids():
+    from finetune_data_lab.sources import _group
+
+    def identity(patient, source="first"):
+        return _group(source, {"patient_id": patient}, "row")
+
+    assert identity(" p1 ") == identity("p1") != identity("p1", "second")
+    assert identity(0) == identity("0")
+    assert identity("p1") != identity("P1")  # Local keys need not be case insensitive.
+    with pytest.raises(FetchError, match="identity"):
+        identity(True)
+
+
+def test_hf_missing_or_invalid_row_id_fails_before_image_download(tmp_path):
+    def handler(request):
+        path = request.url.path
+        if path == "/api/datasets":
+            return httpx.Response(200, json=[{"id": "medical/mixed"}])
+        if path.startswith("/api/datasets/"):
+            return httpx.Response(200, json={"cardData": {"license": "cc0-1.0"}})
+        if path == "/splits":
+            return httpx.Response(200, json={"splits": [{"config": "default", "split": "train"}]})
+        if path == "/rows":
+            row = {"image": "https://huggingface.co/a.png", "caption": "Image"}
+            return httpx.Response(200, json={"num_rows_total": 4, "rows": [
+                {"row": row}, {"row_idx": True, "row": row}, {"row_idx": -1, "row": row},
+                {"row_idx": 3, "row": {**row, "patient_id": False}}]})
+        pytest.fail("Invalid identity led to an image request")
+
+    with fetcher(tmp_path, handler) as client:
+        records, issues = collect_sources(task(), settings(), tmp_path / "run", fetcher=client)
+    assert not records
+    assert [item["reason"] for item in issues].count("unsupported_or_invalid_row") == 4

@@ -381,3 +381,40 @@ def test_each_original_candidate_can_use_one_revision_but_not_more():
     assert len(result["accepted"]) == 2 and len(result["revisions"]) == 2
     assert result["generation_metrics"] == {"initial_pairs": 2, "initial_accepted": 0,
         "revision_pairs": 2, "revision_attempts": 2, "revision_accepted": 2}
+
+
+def test_evidence_first_is_incompatible_with_a_revision_that_requires_both_reviews():
+    record, task, config = inputs()
+    runner = Runner()
+    with pytest.raises(ValueError, match="revision"):
+        process_claim_record(record, task, config, runner, evidence_first=True)
+    assert not runner.calls
+
+
+@pytest.mark.parametrize("failure", ["coverage", "claim", "pass"])
+def test_evidence_first_claim_coverage_per_claim_veto_and_resume(tmp_path, failure):
+    record, task, _ = inputs()
+
+    class EvidenceRunner(Runner):
+        def structured(self, role, *args, **kwargs):
+            result = super().structured(role, *args, **kwargs)
+            if role == "evidence_judge" and failure == "claim":
+                result.claims[-1].answer_consistent = False
+            return result
+
+    path = tmp_path / "progress.json"
+    runner = EvidenceRunner([generation(proposal())], reject_questions=[],
+                            invalid_role="evidence_judge" if failure == "coverage" else None)
+    event = process_claim_record(record, task, settings(), runner, path, evidence_first=True)
+    assert bool(event["accepted"]) == (failure == "pass")
+    assert len(runner.calls) == (3 if failure == "pass" else 2)
+    if failure != "pass":
+        [decision] = event["rejected"]
+        assert decision["visual_review"] == "not_requested" and "visual_judgment" not in decision
+        assert decision["reason"] == ("claim_judgment_coverage_mismatch" if failure == "coverage"
+                                      else "evidence_gate_failed")
+    replay = Runner([])
+    assert process_claim_record(record, task, settings(), replay, path, evidence_first=True) == event
+    assert not replay.calls
+    with pytest.raises(ValueError, match="judge policy"):
+        process_claim_record(record, task, settings(), replay, path)
