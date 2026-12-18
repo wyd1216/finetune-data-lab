@@ -1,9 +1,6 @@
 project:
   type: book
   output-dir: _book
-  pre-render: python3 _assets/render_rrg_examples.py
-  resources:
-    - _assets/rrg-samples/*
   post-render: python3 _assets/render_archive.py
 
 book:
@@ -15,14 +12,33 @@ book:
     style: docked
   chapters:
     - index.qmd
-    - task.qmd
-    - evidence.qmd
-    - pipeline.qmd
-    - qa.qmd
-    - rrg.qmd
-    - rrg-datasets.qmd
-    - quality.qmd
-    - delivery.qmd
+    - part: 项目概览
+      chapters:
+        - task.qmd
+        - quickstart.qmd
+    - part: 系统设计
+      chapters:
+        - architecture.qmd
+        - pipeline.qmd
+    - part: 数据生产
+      chapters:
+        - evidence.qmd
+        - qa.qmd
+        - rrg.qmd
+        - rrg-datasets.qmd
+        - localization.qmd
+    - part: 工程保障
+      chapters:
+        - isolation.qmd
+        - quality.qmd
+        - operations.qmd
+    - part: 交付与验证
+      chapters:
+        - delivery.qmd
+        - results.qmd
+    - part: 第三方审查
+      chapters:
+        - review.qmd
     - references.qmd
 
 lang: zh
@@ -42,4 +58,3 @@ execute:
   enabled: false
 filters:
   - _assets/archive-links.lua
-  - _assets/rrg-examples.lua

@@ -74,10 +74,10 @@ display = floor((uint32(pixel) * 255 + 32767) / 65535)
 
 通过全文件 SHA256 对照后按原目录迁移发布，原 `runs` 路径保留相对链接：
 
-- [原始参考来源](../../../../datasets/benchmarks/graz-bone-source-v1/)：111 文件、42,376,751 bytes；包含下载范围与审计记录，存储量不等于网络下载量。
-- [可重建参考包](../../../../datasets/benchmarks/graz-bone-reference-v1/)：114 文件、45,682,196 bytes；独立携带必需原材料、显示图与生产身份审计输入。
-- [验收回执](../../../../datasets/benchmarks/graz-bone-reference-v1.validation.json)：关联源清单、准备与实际判断、用量、恢复、测试和发布核对。
-- [生产排除清单 v4](../../../../datasets/benchmarks/identity-union-v4.json)：160 个显示图像身份、12 个原始字节身份、2 篇整文献身份。旧 v3 摘要保持不变，骨任务配置及来源标签 CLI 默认切换至 v4；旧运行仍须用其原配置恢复。
+- 原始参考来源 `../datasets/benchmarks/graz-bone-source-v1/`：111 文件、42,376,751 bytes；包含下载范围与审计记录，存储量不等于网络下载量。
+- 可重建参考包 `../datasets/benchmarks/graz-bone-reference-v1/`：114 文件、45,682,196 bytes；独立携带必需原材料、显示图与生产身份审计输入。
+- 验收回执 `../datasets/benchmarks/graz-bone-reference-v1.validation.json`：关联源清单、准备与实际判断、用量、恢复、测试和发布核对。
+- 生产排除清单 v4 `../datasets/benchmarks/identity-union-v4.json`：160 个显示图像身份、12 个原始字节身份、2 篇整文献身份。旧 v3 摘要保持不变，骨任务配置及来源标签 CLI 默认切换至 v4；旧运行仍须用其原配置恢复。
 
 实际 12 张原图及 12 张显示图分别通过生产排除接口检查，24 条记录全部拦截。新清单仍保留旧 FracAtlas 损坏图片的字节审计，该旧条目尚未通过此扩展纳入排除，不能宣称所有未知编码和损坏原图均已覆盖。
 

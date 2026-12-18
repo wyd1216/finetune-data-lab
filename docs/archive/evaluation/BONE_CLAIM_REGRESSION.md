@@ -64,9 +64,9 @@ PMC11022668 的 CT 图注包含 osteosarcoma 诊断，且没有满足本版句�
 
 已发布到共享评估目录，旧 run 路径保留相对链接；所有文件发布前后摘要一致：
 
-- [原始参考及重叠审计](../../../../datasets/benchmarks/pmc-claims-source-v1/)：28 文件、4,760,059 bytes。
-- [可重建的回归材料](../../../../datasets/benchmarks/pmc-claims-regression-v1/)：18 文件、1,193,263 bytes。
-- [验收回执](../../../../datasets/benchmarks/pmc-claims-regression-v1.validation.json)：绑定原始清单、参考准备、实际判断、模型用量、恢复和测试结果。
-- [新生产排除清单](../../../../datasets/benchmarks/identity-union-v3.json)：148 个图像身份及 2 篇整文献身份。骨任务配置和来源标签 CLI 的默认值已切换至此清单；旧运行须用其保存的原配置恢复。
+- 原始参考及重叠审计 `../datasets/benchmarks/pmc-claims-source-v1/`：28 文件、4,760,059 bytes。
+- 可重建的回归材料 `../datasets/benchmarks/pmc-claims-regression-v1/`：18 文件、1,193,263 bytes。
+- 验收回执 `../datasets/benchmarks/pmc-claims-regression-v1.validation.json`：绑定原始清单、参考准备、实际判断、模型用量、恢复和测试结果。
+- 新生产排除清单 `../datasets/benchmarks/identity-union-v3.json`：148 个图像身份及 2 篇整文献身份。骨任务配置和来源标签 CLI 的默认值已切换至此清单；旧运行须用其保存的原配置恢复。
 
 原始材料与旧训练交付没有被重标；来源回归完成、工程隔离通过，与独立医学质量通过是不同状态。下一步应优先扩大有原始征象参考的错误检出覆盖，并测量答案盲视觉对照，再决定生产扩量。

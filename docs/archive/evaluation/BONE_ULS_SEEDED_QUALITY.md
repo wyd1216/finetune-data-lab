@@ -2,13 +2,13 @@
 
 真实模型评估、独立证据审计及完成态恢复已通过工程验收，`evaluation.status=complete`：**9 次调用中 2 条返回有效框、7 条弃答**，非法框、空输出、执行错误、缺测均为 0。全 9 条平均 IoU 为 **0.1731**；有效框条件均值为 **0.7791（n=2）**。本轮新增正式训练行 **0**，原有 1,000 条 XR 训练数据保持不变。
 
-这是固定显示、给定目标点条件下的开发筛查。来源监督、模型观察、独立证据核算与医学真值分别保存；不按几何分数或模型自评提升训练资格。[实际模型报告](../../../runs/uls-voi-seeded-quality-v1/evaluation/report.json)、[完整本地汇总](../../../runs/uls-voi-seeded-quality-v1/result-summary.json)
+这是固定显示、给定目标点条件下的开发筛查。来源监督、模型观察、独立证据核算与医学真值分别保存；不按几何分数或模型自评提升训练资格。实际模型报告 `runs/uls-voi-seeded-quality-v1/evaluation/report.json`、完整本地汇总 `runs/uls-voi-seeded-quality-v1/result-summary.json`
 
 ## 输入与流程
 
 固定 10 个来源前缀决定形成 9 条候选；`bone_00078_lesion_01` 缺原 mask 且有未知消费，继续隔离，不重购、不替换、不造阴性。9 个来源组不等于 9 位患者，可靠患者及临床检查数仍未知。
 
-模型接收固定中心层 `k=64` 的 9 张清洁 PNG，共 **278,207 bytes**，以及同一问题和合法任务点 `[502,502]`。该点是项目派生、经原 mask 核对的 VOI 中心，不称原作者精确点击字段。原 mask、参考框、来源身份、层号和逐例统计仅在评分侧；图中没有点或轮廓覆盖。[冻结计划](../../../runs/uls-voi-seeded-quality-v1/phase-plan.json)、[精确输入与目标服务](../../../runs/uls-voi-seeded-quality-v1/payload-review.json)
+模型接收固定中心层 `k=64` 的 9 张清洁 PNG，共 **278,207 bytes**，以及同一问题和合法任务点 `[502,502]`。该点是项目派生、经原 mask 核对的 VOI 中心，不称原作者精确点击字段。原 mask、参考框、来源身份、层号和逐例统计仅在评分侧；图中没有点或轮廓覆盖。冻结计划 `runs/uls-voi-seeded-quality-v1/phase-plan.json`、精确输入与目标服务 `runs/uls-voi-seeded-quality-v1/payload-review.json`
 
 流程为：冻结来源、图片及协议 → 核对实际输入 → 模型独立输出框和观察 → 与原 mask 派生框比较 → 独立复算证据及账目 → 完成态恢复核验。模型不能修改来源参考，弃答不改变原标签。
 
@@ -51,7 +51,7 @@
 
 ## 用量及验收证据
 
-实际账本为 **9 attempts、186,864 reported tokens = 185,382 input + 1,482 output**；finished 事件观察时延合计 **185.410784 秒**。未知用量次数、保守未知 token 借记、未决调用及重购均为 0。预算为最多 9 次、300,000 tokens 调用间阈值、每次 240 秒、零重试；累计 token 阈值不是单次调用硬上限。[原始账本](../../../runs/uls-voi-seeded-quality-v1/evaluation/codex_usage.json)
+实际账本为 **9 attempts、186,864 reported tokens = 185,382 input + 1,482 output**；finished 事件观察时延合计 **185.410784 秒**。未知用量次数、保守未知 token 借记、未决调用及重购均为 0。预算为最多 9 次、300,000 tokens 调用间阈值、每次 240 秒、零重试；累计 token 阈值不是单次调用硬上限。原始账本 `runs/uls-voi-seeded-quality-v1/evaluation/codex_usage.json`
 
 后端为登录的 Codex CLI `0.166.0`，模型标识为 **`Codex default (unresolved)`**，不能据此归因于某个具体模型。旧不同任务的 9 次调用／185,679 tokens 单列，不复用为本轮结果，也不退款。汇总、独立审计及完成态恢复均没有额外模型调用。
 
@@ -64,7 +64,7 @@
 |独立保存证据审计|passed；独立 Fraction 复算几何、账目、点包含，全部原 cache／attempt／event／command 绑定一致|
 |完成态零调用恢复|passed；实际 verify → resume=True → verify，13 项检查通过，硬阻断触发次数 0，无新模型、网络或后端构造|
 
-证据：[实现审查](../../../runs/uls-voi-seeded-quality-v1/implementation-review.json)、[终态回归日志](../../../runs/uls-voi-seeded-quality-v1/full-regression.log)、[调用前审查](../../../runs/uls-voi-seeded-quality-v1/pre-dispatch-audit.json)、[独立实证审计](../../../runs/uls-voi-seeded-quality-v1/acceptance-live-independent-audit.json)、[完成态恢复回执](../../../runs/uls-voi-seeded-quality-v1/recovery-verification.json)。调用前审查早于完整测试结束，其旧 pending 字段保留当时事实；完整测试以终态日志为准。
+证据：实现审查 `runs/uls-voi-seeded-quality-v1/implementation-review.json`、终态回归日志 `runs/uls-voi-seeded-quality-v1/full-regression.log`、调用前审查 `runs/uls-voi-seeded-quality-v1/pre-dispatch-audit.json`、独立实证审计 `runs/uls-voi-seeded-quality-v1/acceptance-live-independent-audit.json`、完成态恢复回执 `runs/uls-voi-seeded-quality-v1/recovery-verification.json`。调用前审查早于完整测试结束，其旧 pending 字段保留当时事实；完整测试以终态日志为准。
 
 恢复前后，本轮和旧轮 evaluation、原件、父候选、新候选、代码、锁文件及拒绝／授权历史的 SHA256、大小、mtime 和 mode 保持一致，原 9 次调用／186,864 tokens 不重置。恢复成功不构成第二次模型评估。
 
@@ -76,4 +76,4 @@
 
 下一步先按固定显示、小目标与来源目标边界的证据分析弃答原因；若有依据调整显示，应另立配方与固定验收，不修改旧 PNG／mask 或沿用旧成绩。来源用途与任务匹配质量证据满足前，不据本轮分数推进正式训练或百条扩量。
 
-授权历史：首次自动审批因旧授权仅覆盖旧图片而拒绝，未创建进程；用户随后明确回复“授权发送这9张新图并执行评估”，本次按具体新输入及既定预算完成。[首次拒绝](../../../runs/uls-voi-seeded-quality-v1/execution-rejected.json)、[新授权回执](../../../runs/uls-voi-seeded-quality-v1/payload-authorization-granted.json)、[授权前报告备份](../../../runs/uls-voi-seeded-quality-v1/report-pre-authorization.md)
+授权历史：首次自动审批因旧授权仅覆盖旧图片而拒绝，未创建进程；用户随后明确回复“授权发送这9张新图并执行评估”，本次按具体新输入及既定预算完成。首次拒绝 `runs/uls-voi-seeded-quality-v1/execution-rejected.json`、新授权回执 `runs/uls-voi-seeded-quality-v1/payload-authorization-granted.json`、授权前报告备份 `runs/uls-voi-seeded-quality-v1/report-pre-authorization.md`

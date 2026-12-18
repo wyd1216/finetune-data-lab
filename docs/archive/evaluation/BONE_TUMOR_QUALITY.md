@@ -6,7 +6,7 @@
 
 ## 已发布的质量索引
 
-共享入口：[curated/btxrd-quality-v1](../../../../datasets/bone_tumor/curated/btxrd-quality-v1/)。父版本为 `prepared/btxrd-v1`，父清单 SHA256 为 `e88756124c483c48d3078afcf922ad8b20eacb64461af61a8be84d109f2e5199`。
+共享入口：curated/btxrd-quality-v1 `../datasets/bone_tumor/curated/btxrd-quality-v1/`。父版本为 `prepared/btxrd-v1`，父清单 SHA256 为 `e88756124c483c48d3078afcf922ad8b20eacb64461af61a8be84d109f2e5199`。
 
 全部 3,746 行与原始 XLSX 核对，校验父清单所列 5,617 个文件及清单自身，逐图重新解码并计算规范化像素摘要。最终处理状态互斥且守恒：
 
@@ -74,7 +74,7 @@ image_path = source_root / record["image"]["path"]
 
 单元与集成回归覆盖配额外冲突、非法标签副本传播、不同容器的相同像素、一致重复代表、边界疑义、源文件篡改、路径与原始字段保留、新旧缓存隔离，以及全量筛空时不调用生成／评估模型。真实语料验收另核对连接器和已发布质量索引的逐行状态一致性。
 
-最终完整回归 **381 项通过**，见 [pytest.txt](../../../runs/bone-tumor-quality-v1/pytest.txt)。[真实源验收回执](../../../runs/bone-tumor-quality-v1/acceptance.json) 确认两条路径对全部 3,746 行的原始标签、最终状态、代表／别名关系、像素身份及原因代码一致。连接器实际采样 18 条，三种原始类别各 6 条，全部通过新凭据与图像绑定检查；模型与网络调用均为 0。共享索引 manifest SHA256 为 `438e8aab44365f8cb564a1bf62793d6c7248525487595699ce568dbda92f85b0`。
+最终完整回归 **381 项通过**，见 pytest.txt `runs/bone-tumor-quality-v1/pytest.txt`。真实源验收回执 `runs/bone-tumor-quality-v1/acceptance.json` 确认两条路径对全部 3,746 行的原始标签、最终状态、代表／别名关系、像素身份及原因代码一致。连接器实际采样 18 条，三种原始类别各 6 条，全部通过新凭据与图像绑定检查；模型与网络调用均为 0。共享索引 manifest SHA256 为 `438e8aab44365f8cb564a1bf62793d6c7248525487595699ce568dbda92f85b0`。
 
 旧问答包只读复验仍通过，原 manifest 摘要未变；其已接受样本涉及的两条 BTXRD 来源均通过新源检查。两条 PMC 来源不在该门禁的检查范围内。不能将此复核称为重新执行双路模型评估。
 

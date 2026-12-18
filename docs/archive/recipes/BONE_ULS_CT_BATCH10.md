@@ -52,12 +52,12 @@
 | --- | --- |
 | 10份CT／9份mask来源完整性 | 已完成；采集终态及显式补采血缘已保存。 |
 | 独立原件审计 | 已完成，9对native voxel配对通过；1例缺未知标注保持隔离。 |
-| 便携共享源 | 已正式发布至[uls-ct-batch10-originals-v1](../../../../datasets/bone_tumor/sources/uls-ct-batch10-originals-v1)；107个文件、144,807,178 bytes，排除35个HTTP body缓存。manifest SHA256为`260a6ffbedc869c4626193dc4846fceeae9ec407e677dd14eea7c5d64c882027`。 |
+| 便携共享源 | 已正式发布至uls-ct-batch10-originals-v1 `../datasets/bone_tumor/sources/uls-ct-batch10-originals-v1`；107个文件、144,807,178 bytes，排除35个HTTP body缓存。manifest SHA256为`260a6ffbedc869c4626193dc4846fceeae9ec407e677dd14eea7c5d64c882027`。 |
 | 正式工程候选包 | 已构建并完整复验：9接受、1拒绝、全部10个决定保留，状态`partial`；未知00078不生成答案或阴性。27个文件，manifest SHA256为`14b3a7a44eadf8616218afc28a283d08158dd34ecb92ab108d5059450fed3ecd`。全部v8门禁与独立候选审计通过。 |
 | TRL真实预处理 | 已通过全部9行9图、3批（4／4／1），逐例完整答案19 tokens；总计171 tokens。真实像素、坐标、prompt／image／padding屏蔽和无截断均通过；未加载模型权重。 |
 | LLaMA-Factory真实预处理 | 已通过同样9行9图、4／4／1三批和171答案tokens，包含实际尾批；不是移用旧单例开发样例结果。未加载模型权重。 |
 | 断点恢复／无网络复验 | 已通过硬阻断网络及子进程的恢复检查：新增HTTP、网络请求、模型调用均0；348个受保护文件的摘要、大小、mtime、模式前后不变；旧用量与未知消费预留未退款。 |
-| 最终候选共享发布 | **已发布并复验通过**：[27文件只读候选包](../../../../datasets/bone_tumor/candidates/uls-ct-localization-batch10-v1)、[数据卡](../../../../datasets/bone_tumor/candidates/uls-ct-localization-batch10-v1.card.md)、[验收记录](../../../../datasets/bone_tumor/candidates/uls-ct-localization-batch10-v1.validation.json)、[出版回执](../../../../datasets/bone_tumor/candidates/uls-ct-localization-batch10-v1.publication.json)。三侧边件不改包内精确manifest。本轮仅发布工程候选，不加入evaluation-only的`benchmarks`或改成训练release。 |
+| 最终候选共享发布 | **已发布并复验通过**：27文件只读候选包 `../datasets/bone_tumor/candidates/uls-ct-localization-batch10-v1`、数据卡 `../datasets/bone_tumor/candidates/uls-ct-localization-batch10-v1.card.md`、验收记录 `../datasets/bone_tumor/candidates/uls-ct-localization-batch10-v1.validation.json`、出版回执 `../datasets/bone_tumor/candidates/uls-ct-localization-batch10-v1.publication.json`。三侧边件不改包内精确manifest。本轮仅发布工程候选，不加入evaluation-only的`benchmarks`或改成训练release。 |
 | 正式训练资格、医学／视觉质量与训练收益 | **未验收**。来源用途资格仍`undetermined`，合格训练行0，不启动训练。 |
 
 两框架实测批次如下；每个框架独立执行，表中计数不可相加为18条数据。
@@ -71,7 +71,7 @@
 
 两框架均通过4类反例控制：空间翻转、多图顺序错误、prompt被监督、截断。另用明确合成的3行／5图检验多图顺序和padding，形状`[5,3,896,896]`，padding tokens为270、答案监督tokens为20；合成控制不计入来源数据产量。原始9例长度相同，padding tokens为0，因此不能以它们替代这个padding控制。
 
-本次实际环境版本从[框架报告](../../../runs/uls-voi-batch10-v1/framework-preprocessing/report.json)读取：
+本次实际环境版本从框架报告 `runs/uls-voi-batch10-v1/framework-preprocessing/report.json`读取：
 
 | 环境 | Python | torch | transformers | 主框架 | datasets／tokenizers／Pillow |
 | --- | --- | --- | --- | --- | --- |
@@ -91,7 +91,7 @@
 以下命令从已发布的不可变共享原件，在新目录重推本次已验收流程；官方split、冻结候选及v8均读取源包的`input-metadata/`，不依赖可变的下载缓存。每次选择新的输出目录，不得覆盖已有资产。**本批构建正常返回`partial`并以CLI退出码2结束**，因此不要用`set -e`盲串联：先确认JSON中的9接受／1拒绝和退出码2对应部分交付，再执行独立复验；其他错误不能当作已完成。
 
 ```bash
-cd /data/workdir/collection/wyd/LLM/Model_tuning/finetune-data-lab
+# 从 finetune-data-lab 仓库根目录执行
 
 .venv/bin/python -m finetune_data_lab.cli build-uls-voi-batch \
   --acquisition ../datasets/bone_tumor/sources/uls-ct-batch10-originals-v1 \
@@ -113,18 +113,18 @@ cd /data/workdir/collection/wyd/LLM/Model_tuning/finetune-data-lab
   --candidates ../datasets/bone_tumor/sources/uls-ct-batch10-originals-v1/input-metadata/next-batch-candidates.json \
   --official-split ../datasets/bone_tumor/sources/uls-ct-batch10-originals-v1/input-metadata/official-train-test-split.json \
   --benchmark-manifest ../datasets/bone_tumor/sources/uls-ct-batch10-originals-v1/input-metadata/identity-union-v8.json \
-  --processor /data/workdir/collection/wyd/LLM/models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
-  --trl-python /data/workdir/collection/wyd/LLM/Model_tuning/hf-finetune-lab/.venv/bin/python \
-  --llamafactory-python /data/workdir/collection/wyd/LLM/Model_tuning/llm-finetune-lab/.venv/bin/python \
+  --processor ../../models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
+  --trl-python ../hf-finetune-lab/.venv/bin/python \
+  --llamafactory-python ../llm-finetune-lab/.venv/bin/python \
   --batch-size 4 \
   --output runs/REPLAY_ULS_BATCH10/framework-preprocessing
 ```
 
 固定输入摘要：候选`737554b90cd33642dee3970c166f891ef794439eafb5e15947425eb4a67f7671`；完整官方split `4d781d5c1f5fae991295b41f5d4cc2d3a27cbd781071fae97f17ee0a6d135c0a`；v8 `34be87bd3c586105f28603b1fc6ce6b7fabe944156d6128cff9520969136e9a6`。原始采集合同、代码、补采合同、旧试点依赖及开发源原件也进入对应契约指纹，不能仅替换配置名重用旧结果。
 
-证据入口：[阶段计划](../../../runs/uls-voi-batch10-v1/phase-plan.json)、[原采集条目](../../../runs/uls-voi-batch10-v1/acquisition/pairs.json)、[补采终态及用量](../../../runs/uls-voi-batch10-v1/acquisition/additional-label-result.json)、[显式合并条目](../../../runs/uls-voi-batch10-v1/acquisition/resolved-pairs.json)、[独立原件审计](../../../runs/uls-voi-batch10-v1/independent-source-audit.json)。
+证据入口：阶段计划 `runs/uls-voi-batch10-v1/phase-plan.json`、原采集条目 `runs/uls-voi-batch10-v1/acquisition/pairs.json`、补采终态及用量 `runs/uls-voi-batch10-v1/acquisition/additional-label-result.json`、显式合并条目 `runs/uls-voi-batch10-v1/acquisition/resolved-pairs.json`、独立原件审计 `runs/uls-voi-batch10-v1/independent-source-audit.json`。
 
-实际交付证据：[共享源manifest](../../../../datasets/bone_tumor/sources/uls-ct-batch10-originals-v1/manifest.json)、[源发布回执](../../../../datasets/bone_tumor/sources/uls-ct-batch10-originals-v1.publication.json)、[构建结果](../../../runs/uls-voi-batch10-v1/build-result.json)、[候选manifest](../../../runs/uls-voi-batch10-v1/candidates/manifest.json)、[真实双框架报告](../../../runs/uls-voi-batch10-v1/framework-preprocessing/report.json)、[独立候选审计](../../../runs/uls-voi-batch10-v1/independent-candidate-audit.json)、[硬阻断网络的恢复复验](../../../runs/uls-voi-batch10-acquisition-replay-v1/report.json)。
+实际交付证据：共享源manifest `../datasets/bone_tumor/sources/uls-ct-batch10-originals-v1/manifest.json`、源发布回执 `../datasets/bone_tumor/sources/uls-ct-batch10-originals-v1.publication.json`、构建结果 `runs/uls-voi-batch10-v1/build-result.json`、候选manifest `runs/uls-voi-batch10-v1/candidates/manifest.json`、真实双框架报告 `runs/uls-voi-batch10-v1/framework-preprocessing/report.json`、独立候选审计 `runs/uls-voi-batch10-v1/independent-candidate-audit.json`、硬阻断网络的恢复复验 `runs/uls-voi-batch10-acquisition-replay-v1/report.json`。
 
 共享catalog从41项增至43项：分别新增原件与候选，旧41项逐对象保留。候选发布阶段还复核v6–v8、Spine、GRAZ、旧ULS开发原件及1,000条XR的受保护文件SHA、mtime、权限不变；新源完整文件不变。不创建v9评估身份，避免将训练意向候选反向登记为测试材料。数据卡SHA为`15c5a87dbc11958ed43500d12260d8f43a1d461db758443d0f9a906f87240fb5`，候选manifest仍为`14b3a7a44eadf8616218afc28a283d08158dd34ecb92ab108d5059450fed3ecd`。
 

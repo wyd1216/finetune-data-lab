@@ -39,9 +39,9 @@ ULS23是依据标注预先选取的病灶中心VOI，包含硬化和溶骨病灶
 
 可复核入口：
 
-- [患者分组与契约](../../../runs/myeloma-lesion-pilot-v1/contract.json)、[独立选择复核](../../../runs/myeloma-lesion-pilot-v1/independent-selection-audit.json)。
-- [原SEG头](../../../runs/myeloma-lesion-pilot-v1/seg-header-audit.json)、[独立头审查](../../../runs/myeloma-lesion-pilot-v1/independent-seg-header-audit.json)、[完整SOP排障](../../../runs/myeloma-lesion-pilot-v1/metadata-debug/sop-reference-mapping.json)。
-- [新门禁实物验收](../../../runs/myeloma-lesion-pilot-v1/reference-gate/acceptance.json)、[独立门禁复核](../../../runs/myeloma-lesion-pilot-v1/independent-reference-gate-acceptance.json)。
+- 患者分组与契约 `runs/myeloma-lesion-pilot-v1/contract.json`、独立选择复核 `runs/myeloma-lesion-pilot-v1/independent-selection-audit.json`。
+- 原SEG头 `runs/myeloma-lesion-pilot-v1/seg-header-audit.json`、独立头审查 `runs/myeloma-lesion-pilot-v1/independent-seg-header-audit.json`、完整SOP排障 `runs/myeloma-lesion-pilot-v1/metadata-debug/sop-reference-mapping.json`。
+- 新门禁实物验收 `runs/myeloma-lesion-pilot-v1/reference-gate/acceptance.json`、独立门禁复核 `runs/myeloma-lesion-pilot-v1/independent-reference-gate-acceptance.json`。
 
 ## 项目迭代：在下载CT前拦截不完整引用
 
@@ -60,7 +60,7 @@ uv run --locked --extra ct finetune-data audit-seg-references ORIGINAL_SEG.dcm \
 
 ## ULS实物验收及扩量门槛
 
-固定候选`bone_00002_lesion_01`是官方train，前缀`bone_00002`全部预留开发；患者／检查未知，不能称新独立患者。只获取一个CT成员和固定Git blob标注，不按图像结果换样。实物收据与空间结果由[最终阶段验收](../../../runs/bone-lesion-source-readiness-v1/acceptance.json)关联。
+固定候选`bone_00002_lesion_01`是官方train，前缀`bone_00002`全部预留开发；患者／检查未知，不能称新独立患者。只获取一个CT成员和固定Git blob标注，不按图像结果换样。实物收据与空间结果由最终阶段验收 `runs/bone-lesion-source-readiness-v1/acceptance.json`关联。
 
 已取得CT原`.nii.gz` 12,372,787字节及原label ZIP 8,171字节；影像完整deflate EOF、原大小及中央目录CRC `c089b32a`通过，标注原Git blob及ZIP CRC通过。无需完整下载约15.88 GB归档。父链共8次尝试，观测响应体12,366,617字节；保守借记92,301,021字节包含既往未退款的80 MB，不把保守额度冒充实际网络量。更早来源元数据调研另计，含未知末chunk，不能据此宣称全阶段精确字节总量。
 
@@ -72,7 +72,7 @@ uv run --locked --extra ct finetune-data audit-seg-references ORIGINAL_SEG.dcm \
 - `xyzt_units=0`，间距数值`0.774／0.774／0.8`仅为原生单位，不能称毫米。CT原数值范围`-8477…1671`，没有证明临床HU校准。
 - 原生体素配对通过；毫米几何及生产门禁未通过，未导出训练包或运行本配方的真实框架预处理。首版严格3D检查拒绝及新版单例轴诊断分别留存，后者不覆盖前者语义。
 
-原始配对作为[共享开发参考](../../../../datasets/benchmarks/uls-bone-voi-original-probe-v1/)归档；来源、标注和诊断结论分别保存。该前缀预留需要未来连接器显式执行；现有通用PNG／JPEG身份排除不能自动覆盖原NIfTI或可靠患者身份。
+原始配对作为共享开发参考 `../datasets/benchmarks/uls-bone-voi-original-probe-v1/`归档；来源、标注和诊断结论分别保存。该前缀预留需要未来连接器显式执行；现有通用PNG／JPEG身份排除不能自动覆盖原NIfTI或可靠患者身份。
 
 连接失败、源请求发出后的HTTP408和响应读取未知分别保存。原保守预算不退款；独立控制流审计仅对已证明GET发送前的TLS失败允许新版本有界重试，真正未知的范围继续禁止重购。最终单成员按已验证固定ZIP头的长度计算payload位置，再完整检验deflate、大小和冻结中央目录CRC；局部filename／extra未读取、全16 GB归档MD5未验证均明确保留。未因取得原件宣称通过训练预处理。
 

@@ -33,7 +33,7 @@
 
 来源正常类不证明没有其他骨异常，也不证明患者在其他检查或后续随访中没有肿瘤；这些候选没有被本项目重新医学验证。被隔离的原正常类仍保留其原始标签，但不进入候选；原肿瘤类即使缺区域也不会被改成正常类。
 
-完整结果：[BTXRD 监督审计](../../../runs/btxrd-supervision-audit-v1/summary.json)。全来源判断在同目录 `decisions.jsonl`，候选在 `absence_candidates.jsonl`，manifest 绑定原件、当前实现和输出。这里不是新的训练发布或独立医学基准。
+完整结果：BTXRD 监督审计 `runs/btxrd-supervision-audit-v1/summary.json`。全来源判断在同目录 `decisions.jsonl`，候选在 `absence_candidates.jsonl`，manifest 绑定原件、当前实现和输出。这里不是新的训练发布或独立医学基准。
 
 ## GRAZ：按全部来源患者影像排除
 
@@ -55,7 +55,7 @@ CSV 复合键有 10,699 个，而原论文报告 10,643 次检查，差 56；目
 
 真实全量接入发现两行原数据使用字面 `gender=O`；最初文件名校验只接受 M/F 而阻断。修复保留全部原行，接受 M/F/O 并严格核对文件名与原 CSV 一致，未改写原值或放弃身份唯一性验证。真实失败记录及针对性反例均保留。
 
-完整结果：[GRAZ 患者范围审计](../../../runs/graz-patient-scope-v1/summary.json)。同目录保留候选、逐项排除、全部冻结患者图像及输入摘要。
+完整结果：GRAZ 患者范围审计 `runs/graz-patient-scope-v1/summary.json`。同目录保留候选、逐项排除、全部冻结患者图像及输入摘要。
 
 ## 阴性与弃答评分的真实来源控制
 
@@ -73,7 +73,7 @@ CSV 复合键有 10,699 个，而原论文报告 10,643 次检查，差 56；目
 
 全弃答虽然没有假阳性，却也没有正确阴性或有效决策；全回答无目标因正常参考占多数可获得很高的混合总体分，但漏掉全部阳性。必须分层报告数量、覆盖与定位，不能只挑一个比例宣称质量好。未确定参考的分母隔离、空分母和格式错误由合成反例测试覆盖，不为凑反例而给真实记录编造临床真值。
 
-输入、各控制预测、输出文件摘要及汇总见[实际控制结果](../../../runs/bone-negative-readiness-review-v1/detection-controls.json)。新指标、CLI、两项审计及既有流水线的最终回归和恢复结果汇总于[阶段验收](../../../runs/bone-negative-readiness-review-v1/acceptance.json)。
+输入、各控制预测、输出文件摘要及汇总见实际控制结果 `runs/bone-negative-readiness-review-v1/detection-controls.json`。新指标、CLI、两项审计及既有流水线的最终回归和恢复结果汇总于阶段验收 `runs/bone-negative-readiness-review-v1/acceptance.json`。
 
 完整回归 **2,145 项通过**，包含新评分 87 项、文件／CLI 接入 5 项、BTXRD 审计 27 项和 GRAZ 审计 20 项。合成反例证明工程行为，不证明医学准确率。真实 BTXRD 完成恢复的 5 个文件，以及 GRAZ 只读重算的 7 个文件，字节、大小和 mtime 均保持不变。
 
@@ -108,4 +108,4 @@ CSV 复合键有 10,699 个，而原论文报告 10,643 次检查，差 56；目
 
 所有 20 条仍属于 BTXRD 一个保守来源组，全部 train，validation／test 为空，可靠患者和检查数未知。与此前 9 个训练发布合并去重后，11 图已有训练引用，净新增 9 图；不能把旧 100 条与新 20 条累计为 120 个独立病例。来源正常类别不是独立医学阴性真值，仍不证明患者无癌、可靠拒答能力或训练收益。GRAZ 的 17 图／10 位来源患者仍停留在元数据候选阶段，没有因这次试产而成为已下载或已验收的定位参考。
 
-实际运行、监督依据、框架结果和恢复／发布回执见[混合试产报告](../recipes/BONE_SOURCE_DETECTION_PILOT.md)；交付入口为[共享 bone-detection-v1](../../../../datasets/bone_tumor/releases/bone-detection-v1)。独立医学可靠性、患者级阴性评估和更广泛任务覆盖仍须后续验证。
+实际运行、监督依据、框架结果和恢复／发布回执见[混合试产报告](../recipes/BONE_SOURCE_DETECTION_PILOT.md)；交付入口为共享 bone-detection-v1 `../datasets/bone_tumor/releases/bone-detection-v1`。独立医学可靠性、患者级阴性评估和更广泛任务覆盖仍须后续验证。

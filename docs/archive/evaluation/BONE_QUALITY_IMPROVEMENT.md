@@ -64,7 +64,7 @@ v1、v2 凭据按各自历史规则验证。新版本使用新提示／schema／
 
 没有 invocation 的新输出目录必须不存在或真正为空，不能预置旧 decisions、record_progress、agent_cache 或其他执行工件。有 invocation 的恢复仍受原任务／配置指纹约束，并且任何已有 collected／source_issues 必须与重新核验父源并执行字面筛选后的完整预期结果相同；给删空记录重算自摘要也不能绕过。旧 QA、判断、模型缓存和模型账本不复制，新运行使用单独预算及账本。新／旧重建、CLI 和分页整合的定向回归 **48 项通过**（14.01 秒），含 fresh 与中断／完成恢复反例。
 
-本轮最终冻结源码的完整离线回归为 **1,237 项通过**（118.11 秒），见 [最终回归日志](../../../runs/bone-quality-next-review-v1/final-regression.log)。这一数字是整个工程测试集，不能与前述定向子集相加，也不作为医学准确率或真实生产成功率。
+本轮最终冻结源码的完整离线回归为 **1,237 项通过**（118.11 秒），见 最终回归日志 `runs/bone-quality-next-review-v1/final-regression.log`。这一数字是整个工程测试集，不能与前述定向子集相加，也不作为医学准确率或真实生产成功率。
 
 当前 v2 使用 [bone-quality-corrected.yaml](../../../configs/bone-quality-corrected.yaml)，通过下述入口从 v1 的已停止采集检查点重建：
 
@@ -86,9 +86,9 @@ v2 单独上限为 **36 次调用／1,050,000 reported tokens**；与主 v1 的 
 
 本次首次候选 1、接受 1，修订尝试／候选／接受均为 0；**真实自动修订增益仍未测得**。最终 train/validation/test 为 **1/0/0**，目标 10、缺口 9、状态 partial，停止原因为 `fixed_source_pool_exhausted`。整包有 70 张审计图，实际训练只引用 2 张，不能用审计图数代替训练量。
 
-v2 已发布为共享版本 [bone-case-quality-v1](../../../../datasets/bone_tumor/releases/bone-case-quality-v1/README.md)。发布保持全部 **103 个文件、13,565,272 bytes** 的摘要不变，manifest SHA256 为 `bb18e6dd40306c78b9d012f770daf471fd32696b3ce928e12c3670b04621d9e4`；原运行的 `dataset` 路径保留相对符号链接。最终发布与外部验收入口为 [版本验收回执](../../../../datasets/bone_tumor/releases/bone-case-quality-v1.validation.json)。
+v2 已发布为共享版本 bone-case-quality-v1 `../datasets/bone_tumor/releases/bone-case-quality-v1/README.md`。发布保持全部 **103 个文件、13,565,272 bytes** 的摘要不变，manifest SHA256 为 `bb18e6dd40306c78b9d012f770daf471fd32696b3ce928e12c3670b04621d9e4`；原运行的 `dataset` 路径保留相对符号链接。最终发布与外部验收入口为 版本验收回执 `../datasets/bone_tumor/releases/bone-case-quality-v1.validation.json`。
 
-指定自动检查通过、完整审计可复验；来源队列仍依赖可出错的语义抽取，不能由 1 个通过候选推断全来源准确率、稳定产率、临床可靠性或联合诊断能力。进一步的工程证据见 [阶段规则修复核验](../../../runs/bone-quality-next-review-v1/phase-v2-validation.json)、[来源审计](../../../runs/bone-quality-build-v2-validation/source-audit.json)及其 [摘要回执](../../../runs/bone-quality-build-v2-validation/source-audit-receipt.json)。这些复核零新增模型调用，不生成独立医学真值。
+指定自动检查通过、完整审计可复验；来源队列仍依赖可出错的语义抽取，不能由 1 个通过候选推断全来源准确率、稳定产率、临床可靠性或联合诊断能力。进一步的工程证据见 阶段规则修复核验 `runs/bone-quality-next-review-v1/phase-v2-validation.json`、来源审计 `runs/bone-quality-build-v2-validation/source-audit.json`及其 摘要回执 `runs/bone-quality-build-v2-validation/source-audit-receipt.json`。这些复核零新增模型调用，不生成独立医学真值。
 
 | 运行 | 实际模型调用 | reported tokens | 结果范围 |
 | --- | ---: | ---: | --- |
@@ -99,7 +99,7 @@ v2 已发布为共享版本 [bone-case-quality-v1](../../../../datasets/bone_tum
 
 v2 的 18 次调用为队列提取 15 次、生成／文本评估／视觉评估各 1 次，没有新 planner 调用；队列提取使用 509,518 tokens。v1＋v2 主流程合计 42 次、1,314,687 tokens；只报告 v2 每条用量会遗漏之前的实际试错成本。小规模结果不适合推算生产费用，美元费用未配置／测量。
 
-完整用量与来源重合分母见 [生产成本报告](../../../runs/bone-quality-build-v2-validation/production-costs.json)。终态 [恢复复验](../../../runs/bone-quality-build-v2-validation/resume-check.json)通过：新增模型／网络／DNS 请求均为 0，未创建推理 runner，数据包清单、用量账本和结果保持不变。
+完整用量与来源重合分母见 生产成本报告 `runs/bone-quality-build-v2-validation/production-costs.json`。终态 恢复复验 `runs/bone-quality-build-v2-validation/resume-check.json`通过：新增模型／网络／DNS 请求均为 0，未创建推理 runner，数据包清单、用量账本和结果保持不变。
 
 ## 训练预处理验收方式与边界
 
@@ -107,11 +107,11 @@ v2 的 18 次调用为队列提取 15 次、生成／文本评估／视觉评估
 
 完整 token 序列、答案边界和各项屏蔽通过，未发生正常路径截断；合成 AB／BA 反序检查及长度 8 的危险截断检测另行通过。两路 worker 退出码均为 0，未加载模型权重、未启动训练。包内冻结报告仍保留导出时的 `framework_preprocessing=not_run`；最终框架结论由绑定同一 manifest 的包外报告证明，不改写历史字节。
 
-框架 [总报告](../../../runs/bone-quality-pilot-v1-validation/frameworks/report.json) SHA256 为 `452d4e11becdd0d2abfd612757f4adb623f1ba914f7354b1c14fca02514f7009`；逐项复验和工件摘要见 [独立回执](../../../runs/bone-quality-pilot-v1-validation/frameworks-verification.json)，SHA256 为 `7473a0dba8cb660080e17dd3d227ef711b62a7073ce6000101d3aad0d5f59049`。复验再次确认 schema 4 有效、审计通过、读取 2 张训练图且 manifest 未变。
+框架 总报告 `runs/bone-quality-pilot-v1-validation/frameworks/report.json` SHA256 为 `452d4e11becdd0d2abfd612757f4adb623f1ba914f7354b1c14fca02514f7009`；逐项复验和工件摘要见 独立回执 `runs/bone-quality-pilot-v1-validation/frameworks-verification.json`，SHA256 为 `7473a0dba8cb660080e17dd3d227ef711b62a7073ce6000101d3aad0d5f59049`。复验再次确认 schema 4 有效、审计通过、读取 2 张训练图且 manifest 未变。
 
 修正后的 v2 包同样已独立执行 `--max-samples 1`，输出为 `runs/bone-quality-build-v2-validation/frameworks`。两路各处理全部 **1 条、2 张图、41 个答案监督 token、516 个图像相关 token**，tensor 均为 `[2, 3, 896, 896]`，完整序列、屏蔽、边界、顺序与危险截断检测均通过；validation/test 均为空。数字与试点恰好一致，但使用不同样本及独立报告，不能互相替代。
 
-v2 [框架报告](../../../runs/bone-quality-build-v2-validation/frameworks/report.json) SHA256 为 `b979d4f1d5a220e544e8875ae4117e190e99df67a8e4e32392513a8d1b1b93fa`；[逐项复验回执](../../../runs/bone-quality-build-v2-validation/frameworks-verification.json) SHA256 为 `05a805b2103fe2b327a68b983c82dd4c51b09448753407b668bd66da7c70b332`。再次确认 schema 4 有效、审计通过、读取 2 张训练图、manifest 未变。未加载模型权重、未启动训练，也未测训练收益。已停止 v1 没有执行框架验收。
+v2 框架报告 `runs/bone-quality-build-v2-validation/frameworks/report.json` SHA256 为 `b979d4f1d5a220e544e8875ae4117e190e99df67a8e4e32392513a8d1b1b93fa`；逐项复验回执 `runs/bone-quality-build-v2-validation/frameworks-verification.json` SHA256 为 `05a805b2103fe2b327a68b983c82dd4c51b09448753407b668bd66da7c70b332`。再次确认 schema 4 有效、审计通过、读取 2 张训练图、manifest 未变。未加载模型权重、未启动训练，也未测训练收益。已停止 v1 没有执行框架验收。
 
 沿用固定本地环境，不安装依赖、不训练：
 
@@ -123,4 +123,4 @@ v2 [框架报告](../../../runs/bone-quality-build-v2-validation/frameworks/repo
 
 验收走两框架真实加载／processor／collator 路径，核对训练图片顺序、完整 token 序列、答案监督边界、prompt／image／padding 屏蔽及截断。合成 AB／BA 和危险截断材料只检查结构，不计入真实医学样本。报告需绑定本次 manifest，并核对真实样本数、图片引用数、监督 token 和实际版本。当前命令只预处理 train split；其他划分若非空须单列未测。
 
-具体命令见 [框架验收计划](../../../runs/bone-cohort-integration-review-v1/framework-plan.md) 和 [通用说明](FRAMEWORK_VALIDATION.md)。工程交付、指定自动检查通过、框架预处理通过、独立医学验证和训练收益分别报告。模型间一致或修订后的接受率不单独证明医学正确、泛化或联合诊断能力。
+具体命令见 框架验收计划 `runs/bone-cohort-integration-review-v1/framework-plan.md` 和 [通用说明](FRAMEWORK_VALIDATION.md)。工程交付、指定自动检查通过、框架预处理通过、独立医学验证和训练收益分别报告。模型间一致或修订后的接受率不单独证明医学正确、泛化或联合诊断能力。

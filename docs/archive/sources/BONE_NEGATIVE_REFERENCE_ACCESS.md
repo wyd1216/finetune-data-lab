@@ -16,13 +16,13 @@
 | VinDr-SpineXR | 有 No finding 与脊柱异常参考，访问受限；本轮未核实患者映射。 | 不进入当前正负参考。 |
 | 新论文的外部 11 图仓库、SNUH-BoneTumor | 前者未核实明确正常、患者映射和数据许可；后者逐案请求。 | 记录线索，不增加可用数量。 |
 
-Rambam 数量与获取方式来自[原论文](https://arxiv.org/html/2212.07792v2)及[作者期刊稿数据声明](https://www.weizmann.ac.il/math/yonina/sites/math.yonina/files/Zimbalist_et_al_Detecting_bone_lesions_JMI-23135GR_2024_0.pdf)。LERA 依据[官方发布页](https://aimi.stanford.edu/datasets/lera-lower-extremity-radiographs)。本轮有界检索的细节及失败打开均保存在[新来源核查](../../../runs/bone-negative-access-plan-v1/novel-source-review.md)；没有找到合格开放包不代表其他来源不存在。
+Rambam 数量与获取方式来自[原论文](https://arxiv.org/html/2212.07792v2)及[作者期刊稿数据声明](https://www.weizmann.ac.il/math/yonina/sites/math.yonina/files/Zimbalist_et_al_Detecting_bone_lesions_JMI-23135GR_2024_0.pdf)。LERA 依据[官方发布页](https://aimi.stanford.edu/datasets/lera-lower-extremity-radiographs)。本轮有界检索的细节及失败打开均保存在新来源核查 `runs/bone-negative-access-plan-v1/novel-source-review.md`；没有找到合格开放包不代表其他来源不存在。
 
 ## 已准备的交接材料
 
-- [英文申请草稿](../../../runs/bone-negative-access-plan-v1/rambam_request_draft.md)：仅本地文档，未发送。保留姓名、机构、机构邮箱及准确用途等真实信息占位；询问提供方实际要求，不虚构已有审批。
-- [访问条件与证据](../../../runs/bone-negative-access-plan-v1/access_requirements.json)：区分论文声明、项目建议和未知项，公开联系人来自论文，其当前邮箱可达性未核实。
-- [首批交接清单](../../../runs/bone-negative-access-plan-v1/handoff-checklist.json)：供已有授权数据或新取得原包使用，不要求提供方新增人工标注。
+- 英文申请草稿 `runs/bone-negative-access-plan-v1/rambam_request_draft.md`：仅本地文档，未发送。保留姓名、机构、机构邮箱及准确用途等真实信息占位；询问提供方实际要求，不虚构已有审批。
+- 访问条件与证据 `runs/bone-negative-access-plan-v1/access_requirements.json`：区分论文声明、项目建议和未知项，公开联系人来自论文，其当前邮箱可达性未核实。
+- 首批交接清单 `runs/bone-negative-access-plan-v1/handoff-checklist.json`：供已有授权数据或新取得原包使用，不要求提供方新增人工标注。
 
 建议先询问约 **10 个不同来源患者组**的小包可行性，其中至少 5 组含来源阳性图、另 5 组含明确来源正常图；不将图像 normal 自动称为患者无癌。请求是本项目建议，不是作者承诺、申请硬门槛或统计充分性标准。保留选中患者的全部已提供检查／视角及原划分，未标注的图像不自动进入评分。
 
@@ -38,6 +38,6 @@ Rambam 数量与获取方式来自[原论文](https://arxiv.org/html/2212.07792v
 
 ## 本阶段实际验收与停止点
 
-已交付来源比较、未发送申请草稿、机器可读条件及交接清单。实现／配置／测试 190 个文件及 7 项既有关键资产摘要保持不变；没有改动共享目录，没有新增影像、模型调用、人工逐例标注或训练。原 2,399 项回归成绩沿用其原运行，不冒充本轮重新测试。具体文件摘要及完整性检查见[验收记录](../../../runs/bone-negative-access-plan-v1/acceptance.json)。
+已交付来源比较、未发送申请草稿、机器可读条件及交接清单。实现／配置／测试 190 个文件及 7 项既有关键资产摘要保持不变；没有改动共享目录，没有新增影像、模型调用、人工逐例标注或训练。原 2,399 项回归成绩沿用其原运行，不冒充本轮重新测试。具体文件摘要及完整性检查见验收记录 `runs/bone-negative-access-plan-v1/acceptance.json`。
 
 **下一步需要的是获授权数据目录／入口，或由申请人使用草稿启动原作者获取流程。** 项目不会持续反复检索相同来源、用阳性数量代替阴性，或在尚未取得原件时扩大模型调用。取得入口后继续自动处理技术环节；本报告不代表访问已获准、申请已发送或正负临床测试集已就绪。

@@ -75,8 +75,8 @@
 
 ### 交付与下一步
 
-新共享版本为 [bone-clinical-observations-v1](../../../../datasets/bone_tumor/releases/bone-clinical-observations-v1/)，[绑定 manifest 的验收回执](../../../../datasets/bone_tumor/releases/bone-clinical-observations-v1.validation.json)分别记录工程、自动检查和实际训练预处理。原运行包保持冻结，后置验收结果保存在包外，不改写清单。
+新共享版本为 bone-clinical-observations-v1 `../datasets/bone_tumor/releases/bone-clinical-observations-v1/`，绑定 manifest 的验收回执 `../datasets/bone_tumor/releases/bone-clinical-observations-v1.validation.json`分别记录工程、自动检查和实际训练预处理。原运行包保持冻结，后置验收结果保存在包外，不改写清单。
 
 本轮已验证小规模固定来源工程闭环，**仍未达到正式辅助诊断微调或 1,000–3,000 条临床主集要求**。下一阶段优先补充具有明确目标病灶、病理及整图关联的新来源，先使有界试产接近 10 条，并建立独立参考与患者／检查划分；不要仅对同一批不确定材料反复购买推理或先扩大到千条。复杂属性和面板问题按有限范围继续演进，不能预先承诺被拒材料应通过。当前训练包不含验证／测试样本，不与历史包或 BTXRD 辅助集相加宣称独立病例规模。
 
-运行凭据：[真实结果](../../../runs/bone-entity-refinement-v1/result.json)、[新旧来源对照](../../../runs/bone-entity-refinement-review-v1/trial-outcomes.json)、[来源队列独立审查](../../../runs/bone-entity-refinement-review-v1/cohort-live-independent-audit.json)、[接受样本审查](../../../runs/bone-entity-refinement-review-v1/accepted-quality-independent-audit.json)、[真实框架预处理](../../../runs/bone-entity-refinement-review-v1/framework-preprocessing/report.json)、[零调用恢复](../../../runs/bone-entity-refinement-review-v1/completed-resume-check.json)、[阶段验收汇总](../../../runs/bone-entity-refinement-review-v1/acceptance.json)。
+运行凭据：真实结果 `runs/bone-entity-refinement-v1/result.json`、新旧来源对照 `runs/bone-entity-refinement-review-v1/trial-outcomes.json`、来源队列独立审查 `runs/bone-entity-refinement-review-v1/cohort-live-independent-audit.json`、接受样本审查 `runs/bone-entity-refinement-review-v1/accepted-quality-independent-audit.json`、真实框架预处理 `runs/bone-entity-refinement-review-v1/framework-preprocessing/report.json`、零调用恢复 `runs/bone-entity-refinement-review-v1/completed-resume-check.json`、阶段验收汇总 `runs/bone-entity-refinement-review-v1/acceptance.json`。

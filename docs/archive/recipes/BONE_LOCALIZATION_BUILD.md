@@ -70,7 +70,7 @@ uv run --locked finetune-data verify runs/my-localization/dataset
 
 ## 本轮交付状态
 
-已发布 [bone-localization-v1](../../../../datasets/bone_tumor/releases/bone-localization-v1/)，目标 10、交付 **10 条／10 张不同原始 X 线图**，工程状态 `complete`；原来源类别 benign／malignant 各 5 张，仅用于抽样和审计。全部属于一个 BTXRD 保守来源组，train=10、validation/test=0；可靠患者数、检查数和独立病灶数均未知。
+已发布 bone-localization-v1 `../datasets/bone_tumor/releases/bone-localization-v1/`，目标 10、交付 **10 条／10 张不同原始 X 线图**，工程状态 `complete`；原来源类别 benign／malignant 各 5 张，仅用于抽样和审计。全部属于一个 BTXRD 保守来源组，train=10、validation/test=0；可靠患者数、检查数和独立病灶数均未知。
 
 | 实际验收 | 结果 |
 | --- | --- |
@@ -84,11 +84,11 @@ uv run --locked finetune-data verify runs/my-localization/dataset
 | 不可覆盖发布 | 37 文件、16,810,172 bytes，发布前后摘要全部一致；运行旧路径变为共享资产别名，没有第二份可修改副本。 |
 | 独立医学验证／训练收益 | 均未建立；没有启动训练。 |
 
-本包实际最大原图面积为 7,759,650，验收 profile 的有效 `image_max_pixels=7759650`、`image_min_pixels=1`、`image_do_pan_and_scan=false`。更换样本范围时须重算面积与验证变换，不能机械复用这一上限。数据包内 `framework_preprocessing=not_run` 是导出时的冻结状态；后续真实验收单独保存在绑定 manifest 的[外部验收回执](../../../../datasets/bone_tumor/releases/bone-localization-v1.validation.json)，未改写已冻结包。
+本包实际最大原图面积为 7,759,650，验收 profile 的有效 `image_max_pixels=7759650`、`image_min_pixels=1`、`image_do_pan_and_scan=false`。更换样本范围时须重算面积与验证变换，不能机械复用这一上限。数据包内 `framework_preprocessing=not_run` 是导出时的冻结状态；后续真实验收单独保存在绑定 manifest 的外部验收回执 `../datasets/bone_tumor/releases/bone-localization-v1.validation.json`，未改写已冻结包。
 
 独立自动工程复核使用原始 JPEG／JSON 逐字节比对、原 XLSX 选中行以及另一套几何计算核对全部 10 条。与既有 100 条来源标签辅助集重叠 1 张训练图，其余历史骨肿瘤训练包未发现图像重叠；相对这些旧包，训练图像并集净增 9 张，新增采集为 0。它是 10 条新的定位任务行，不能称 10 个新患者。该复核也不是医学专家评估。
 
-manifest SHA-256：`472bf6fac66cdd2bf0bbc23b005fe0dff6260fe3aa573855bda6acab04b89019`。完整运行证据位于 [bone-localization-review-v1](../../../runs/bone-localization-review-v1/)，包括全回归日志、两次真实故障、最终框架报告、独立工程复核、恢复清单和发布摘要；构建及全来源定位质量索引位于 [bone-localization-pilot-v1](../../../runs/bone-localization-pilot-v1/)。
+manifest SHA-256：`472bf6fac66cdd2bf0bbc23b005fe0dff6260fe3aa573855bda6acab04b89019`。完整运行证据位于 bone-localization-review-v1 `runs/bone-localization-review-v1/`，包括全回归日志、两次真实故障、最终框架报告、独立工程复核、恢复清单和发布摘要；构建及全来源定位质量索引位于 bone-localization-pilot-v1 `runs/bone-localization-pilot-v1/`。
 
 ## 下一阶段门槛
 

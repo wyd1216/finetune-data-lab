@@ -46,9 +46,9 @@
 
 ## 交付及后续重点
 
-- [无损派生参考](../../../../datasets/benchmarks/spine-mets-derived-reference-v1/)：全879帧、原／规范索引、覆盖及边界信息。
-- [部分试产评估包](../../../../datasets/benchmarks/spine-ct-localization-trial-v1/)：10项决策、5张清洁图、5张mask和两框架eval适配器。
-- [验收入口](../../../runs/spine-mets-derived-reference-v1/acceptance.json)、[独立逐值复核](../../../runs/spine-mets-derived-reference-v1/independent-audit.json)、[真实预处理](../../../runs/spine-mets-derived-reference-v1/framework-preprocessing/report.json)。
+- 无损派生参考 `../datasets/benchmarks/spine-mets-derived-reference-v1/`：全879帧、原／规范索引、覆盖及边界信息。
+- 部分试产评估包 `../datasets/benchmarks/spine-ct-localization-trial-v1/`：10项决策、5张清洁图、5张mask和两框架eval适配器。
+- 验收入口 `runs/spine-mets-derived-reference-v1/acceptance.json`、独立逐值复核 `runs/spine-mets-derived-reference-v1/independent-audit.json`、真实预处理 `runs/spine-mets-derived-reference-v1/framework-preprocessing/report.json`。
 
 v7在v6上增加5张清洁图身份及5张参考mask精确字节身份，共188显示身份／767原始字节身份／2篇文献。通用合并不执行患者预留，不能据此声称全局患者独立或覆盖未知重编码CT图；未来来源连接器仍须落实患者隔离。原v6、原件及训练发布不变。
 

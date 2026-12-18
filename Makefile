@@ -16,6 +16,7 @@ export QUARTO
 .PHONY: docs docs-preview
 docs:
 	"$(QUARTO)" render docs
+	python3 docs/_assets/check_book.py
 
 docs-preview:
 	"$(QUARTO)" preview docs --host 127.0.0.1 --no-browser

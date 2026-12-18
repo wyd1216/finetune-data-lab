@@ -11,7 +11,7 @@
 | 病理独立子集 | [Osteosarcoma-Tumor-Assessment](https://www.cancerimagingarchive.net/collection/osteosarcoma-tumor-assessment/) | 骨肉瘤组织图块的已有分类参考。 | TCIA 公布 1,144 图块／4 位患者，CC BY 3.0，有公开 Aspera／PathDB 入口。本轮实际 CSV 复核为四个原标签；没有取图或确认逐图患者映射。不是 1,144 位患者或同病例 XR＋病理。 |
 | 后续 CT 正例扩展 | [Spinal-Multiple-Myeloma-SEG](https://www.cancerimagingarchive.net/collection/spinal-multiple-myeloma-seg/) | 脊柱骨髓瘤溶骨病灶分割与多重建 CT。 | 来源公布 67 患者、72 次 CT、CC BY 4.0 和公开下载路径；该队列排除了无脊柱溶骨病灶者，不能从空切片／mask 造阴性。原片尚未取得，不先下载约304 GB全集。 |
 
-上述公开页面没有要求先向 Rambam 发邮件，但本轮没有把“公开入口存在”写成“影像已成功下载／可直接训练”。来源声明与本地实际取得内容在[TCIA 核查](../../../runs/bone-alternative-source-selection-v2/tcia-review.json)及[CT 来源核查](../../../runs/bone-alternative-source-selection-v2/ct-mri-review.json)分别保留。
+上述公开页面没有要求先向 Rambam 发邮件，但本轮没有把“公开入口存在”写成“影像已成功下载／可直接训练”。来源声明与本地实际取得内容在TCIA 核查 `runs/bone-alternative-source-selection-v2/tcia-review.json`及CT 来源核查 `runs/bone-alternative-source-selection-v2/ct-mri-review.json`分别保留。
 
 ## Spine-Mets 的实际新证据
 
@@ -22,7 +22,7 @@
 - **9 位来源患者的 `Vertebrae with Lesions` 明确写着 `No lesions observed`**，不是根据空白 I／J／K、空 mask 或没有框推断；同一行未列出相冲突的分型或备注。这些患者仍有原发癌症背景。
 - 因此应保留为“来源报告未观察到脊柱病灶”的 **CT 候选**，不能称患者无癌、全身无骨病灶、已验证的临床阴性，亦不能补作 X 光测试样本。CT 覆盖范围、治疗阶段、SEG 内部引用及原始监督含义尚待原件核验。
 
-最小的上述候选在 digest 中列出 CT＋SEG 共 **195,270,682 bytes（约186.2 MiB）**。这是元数据声明的原件总量；本轮没有下载，也没有证明 SEG 内部确实引用该 CT／逐层 SOP。下一轮可以先选固定候选核验原件，不必下载20 GB全集。完整独立原件表格复算见[审计记录](../../../runs/bone-alternative-source-selection-v2/spine-independent-audit.json)。
+最小的上述候选在 digest 中列出 CT＋SEG 共 **195,270,682 bytes（约186.2 MiB）**。这是元数据声明的原件总量；本轮没有下载，也没有证明 SEG 内部确实引用该 CT／逐层 SOP。下一轮可以先选固定候选核验原件，不必下载20 GB全集。完整独立原件表格复算见审计记录 `runs/bone-alternative-source-selection-v2/spine-independent-audit.json`。
 
 ## 两个不能只看简介的候选
 

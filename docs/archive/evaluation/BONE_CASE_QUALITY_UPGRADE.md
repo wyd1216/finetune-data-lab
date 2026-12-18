@@ -37,7 +37,7 @@
 
 `runs/bone-case-topics-v2` 从同一自然语言任务重新规划和自动检索，使用来源策略 10／病例凭据 v3，未复用旧规则模型响应。实际取得 5 个来源病例、18 张图，生成 10 条问答：2 条未通过原文引文检查，5 条未通过双路质量门禁，最终接受 **3/10**，状态 `partial / sources_exhausted`、缺口 7。22 次 Codex 调用、541,323 reported tokens、7,713,522 bytes 下载。两次真实运行合计 49 次调用、1,223,895 reported tokens；额外检索研究独立记账，离线回放没有新增流水线模型调用。这是单次有界实验用量，不能据此估计稳定规模化成本。
 
-共享包：[bone-case-topics-v2](../../../../datasets/bone_tumor/releases/bone-case-topics-v2/)；[验收回执](../../../../datasets/bone_tumor/releases/bone-case-topics-v2.validation.json) 绑定清单、来源审计、回归日志及框架结果。清单 SHA256：`48f63a1948c22b685db72d055d10437a94a02106a51f0da1e8daa4f5f054880b`。32 个文件、2,657,414 bytes，发布前后逐文件摘要一致，运行目录保留兼容链接。
+共享包：bone-case-topics-v2 `../datasets/bone_tumor/releases/bone-case-topics-v2/`；验收回执 `../datasets/bone_tumor/releases/bone-case-topics-v2.validation.json` 绑定清单、来源审计、回归日志及框架结果。清单 SHA256：`48f63a1948c22b685db72d055d10437a94a02106a51f0da1e8daa4f5f054880b`。32 个文件、2,657,414 bytes，发布前后逐文件摘要一致，运行目录保留兼容链接。
 
 训练样本来自 2 个来源文档组、5 张不同图像，3 条样本共有 8 次图像引用。来源均为下颌骨病例，不能代表全身骨肿瘤覆盖。train=3、validation/test=0，没有独立患者评估集。
 

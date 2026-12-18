@@ -2,7 +2,7 @@
 
 离线工程审计已完成：固定显示确有数值裁剪和 8bit 量化损失，中心层也可能仅覆盖很小的目标截面；**逐 VOI 百分位窗并非可直接采用的改进方案**。它降低了多例目标裁剪，却使 010 的目标裁剪从 **81.87% 增至 90.64%**。本轮没有验证显示更易辨认或模型质量改善。
 
-新增 HTTP、模型调用、图像输出／外发、训练、问答和共享发布均为 **0**；新增正式训练行 **0**。原件、来源 mask、既有候选及两轮模型结果保持不变。[实际审计](../../../runs/uls-display-context-audit-v1/audit/audit.json)、[计数与比例复算](../../../runs/uls-display-context-audit-v1/local-result-summary.json)
+新增 HTTP、模型调用、图像输出／外发、训练、问答和共享发布均为 **0**；新增正式训练行 **0**。原件、来源 mask、既有候选及两轮模型结果保持不变。实际审计 `runs/uls-display-context-audit-v1/audit/audit.json`、计数与比例复算 `runs/uls-display-context-audit-v1/local-result-summary.json`
 
 ## 本轮检查了什么
 
@@ -14,7 +14,7 @@
 
 10 份 CT 的 NIfTI 均为 `datatype=16`／`bitpix=32` 的 float32 存储，缩放为 1、偏移为 0，`cal_min=cal_max=0`，没有非退化建议显示范围。006 的全 VOI 最小值为 **−1085**，其余 9 份最小值为 0；不能据此统一减 1024。存储类型不代表 scanner 有效采集精度，NIfTI 缩放及未知空间单位也不证明 HU 或毫米。
 
-本地官方材料仍缺少这些 Bone 发布件的逐例 HU 映射和原显示窗。论文 A.2 是预训练总体归一化；其他来源图示的显示参数和 DeepLesion 专用偏移不能套用。原描述字段只记录空值／摘要，未输出原文本。[官方材料复核](../../../runs/uls-display-context-audit-v1/official-source-local-review.json)、[18 份 CT／mask 原头补充检查](../../../runs/uls-display-context-audit-v1/original-header-hints.json)
+本地官方材料仍缺少这些 Bone 发布件的逐例 HU 映射和原显示窗。论文 A.2 是预训练总体归一化；其他来源图示的显示参数和 DeepLesion 专用偏移不能套用。原描述字段只记录空值／摘要，未输出原文本。官方材料复核 `runs/uls-display-context-audit-v1/official-source-local-review.json`、18 份 CT／mask 原头补充检查 `runs/uls-display-context-audit-v1/original-header-hints.json`
 
 当前固定数值窗 `[-500,1500]` 映射到 8bit，名义步长为 **2000/255≈7.843 原生数值单位／级**。审计分别统计：
 
@@ -59,6 +59,6 @@
 |独立总验收|passed；绑定实际报告、manifest、执行、终态测试及全部旧资产保护记录|
 |原资产保护|原件、父候选、新候选、两轮模型运行、catalog 44、v8、旧 XR 1,000 条及旧 19 模块闭包保持不变|
 
-证据：[实际离线执行](../../../runs/uls-display-context-audit-v1/execution.json)、[独立数值审计](../../../runs/uls-display-context-audit-v1/independent-numeric-audit.json)、[独立总验收](../../../runs/uls-display-context-audit-v1/acceptance-independent-audit.json)、[完整回归日志](../../../runs/uls-display-context-audit-v1/full-regression.log)。这是信息保留与上下文工程审计；独立视觉／医学真值、来源用途资格及训练收益未获新证明，训练与生产资格继续 false。
+证据：实际离线执行 `runs/uls-display-context-audit-v1/execution.json`、独立数值审计 `runs/uls-display-context-audit-v1/independent-numeric-audit.json`、独立总验收 `runs/uls-display-context-audit-v1/acceptance-independent-audit.json`、完整回归日志 `runs/uls-display-context-audit-v1/full-regression.log`。这是信息保留与上下文工程审计；独立视觉／医学真值、来源用途资格及训练收益未获新证明，训练与生产资格继续 false。
 
 下一配方应优先**保留完整源灰度与尾部信息，另立显示版本，并可保留原视图作受控对照**，不能只按整体裁剪率自动优化。若采用邻层输入，须另行定义目标图、anchor 与跨层目标语义，再验收真实框架的图像顺序、坐标及答案监督；不能继承旧单图验收。本轮不实现该新配方，不改原源／标签，不启动新模型或扩量。

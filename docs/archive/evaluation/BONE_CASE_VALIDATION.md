@@ -39,7 +39,7 @@
 
 ## 交付及框架验收
 
-共享包：[bone-case-pilot-v2](../../../../datasets/bone_tumor/releases/bone-case-pilot-v2/)，清单 SHA256 为 `5668e1451af61bcfc8f6a9c798843e3839170cadf4850516c29abe560cc023e8`。[独立验收回执](../../../../datasets/bone_tumor/releases/bone-case-pilot-v2.validation.json) 绑定该清单、原始 XML 核验、源码规则重放、框架报告和回归日志。原始目录保留兼容符号链接，发布前后全部 24 个文件的 SHA256 一致。
+共享包：bone-case-pilot-v2 `../datasets/bone_tumor/releases/bone-case-pilot-v2/`，清单 SHA256 为 `5668e1451af61bcfc8f6a9c798843e3839170cadf4850516c29abe560cc023e8`。独立验收回执 `../datasets/bone_tumor/releases/bone-case-pilot-v2.validation.json` 绑定该清单、原始 XML 核验、源码规则重放、框架报告和回归日志。原始目录保留兼容符号链接，发布前后全部 24 个文件的 SHA256 一致。
 
 两套真实预处理均通过：TRL `1.16.0`、LLaMA-Factory `0.9.5`，使用本地 MedGemma processor 快照 `91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b`。真实样本保留 5 张图，像素张量形状均为 `[5, 3, 896, 896]`，24 个答案监督 token，提示／图像／padding 的 loss mask 和未截断检查通过。额外明确标识的合成材料检查多图正反顺序、padding 和截断拦截；没有将这些材料当作真实医学样本。
 

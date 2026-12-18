@@ -26,7 +26,7 @@
 
 ## 真实交付结果（2026-11-12）
 
-已发布[bone-case-diagnosis-research-v1](../../../../datasets/bone_tumor/releases/bone-case-diagnosis-research-v1/)，累计 **38个来源病例组、73行、64张选用原图**，包含父包全部24组；本轮新增14组，全部为保留来源，不可与父包相加计数。患者及检查数仍未知。
+已发布bone-case-diagnosis-research-v1 `../datasets/bone_tumor/releases/bone-case-diagnosis-research-v1/`，累计 **38个来源病例组、73行、64张选用原图**，包含父包全部24组；本轮新增14组，全部为保留来源，不可与父包相加计数。患者及检查数仍未知。
 
 |划分|病例组|样本行|本轮新增病例组／行|
 |---|---:|---:|---:|
@@ -47,13 +47,13 @@
 - 全量回归3,264项通过，151.29秒。原始XML、原图、父链全部采集图像别名、冻结划分和请求／响应链独立审计通过。自动复核与独立医学验证分开报告。
 - 完成恢复实际验证835个文件摘要不变，新增网络、模型和预处理worker均为0。发布144文件、11,370,301 bytes，逐项核对名称／大小／SHA256；原CC BY／CC0包及旧catalog条目未改写。
 
-[交付汇总](../../../runs/bone-diagnosis-research-v1/delivery-summary.json)、[来源审计](../../../runs/bone-diagnosis-research-v1/independent-audit.json)、[真实预处理](../../../runs/bone-diagnosis-research-v1/framework-preprocessing/report.json)、[共享验收回执](../../../../datasets/bone_tumor/releases/bone-case-diagnosis-research-v1.validation.json)。
+交付汇总 `runs/bone-diagnosis-research-v1/delivery-summary.json`、来源审计 `runs/bone-diagnosis-research-v1/independent-audit.json`、真实预处理 `runs/bone-diagnosis-research-v1/framework-preprocessing/report.json`、共享验收回执 `../datasets/bone_tumor/releases/bone-case-diagnosis-research-v1.validation.json`。
 
 ### 训练量未增长的原因与后续准备
 
 本轮优先补充保留集的目标取得了实际增量；**训练仍为37行，距离1,000行仍缺963行**。不能把新增验证／测试行转计为训练样本，也不宣称总体规模已完成。小保留集可用于研究流程及初期误差分析，不能据此给出稳定临床性能结论。
 
-19个训练候选均未通过：9篇缺少当前支持的单病例章节，3篇来源抽取不支持所需监督，2篇明确多病例，2篇文章类型不支持，另各1篇缺可用图号关联影像、缺诊断期图像、缺明确人类患者介绍。其中章节问题包含“Case description”和后续“Diagnostic assessment”分散的单病例，也包含真正的Case Series；两者不能一律放行。下一阶段应只对明确单病例的有限章节结构另立来源契约，不通过删除诊断限定或忽略多病例来扩量。[训练缺口审计](../../../runs/bone-diagnosis-research-v1/training-gap-audit.json)
+19个训练候选均未通过：9篇缺少当前支持的单病例章节，3篇来源抽取不支持所需监督，2篇明确多病例，2篇文章类型不支持，另各1篇缺可用图号关联影像、缺诊断期图像、缺明确人类患者介绍。其中章节问题包含“Case description”和后续“Diagnostic assessment”分散的单病例，也包含真正的Case Series；两者不能一律放行。下一阶段应只对明确单病例的有限章节结构另立来源契约，不通过删除诊断限定或忽略多病例来扩量。训练缺口审计 `runs/bone-diagnosis-research-v1/training-gap-audit.json`
 
 同时发现原索引排序优先CC BY图像，允许NC后仍会把部分任务关联较弱的训练线索排在骨病灶线索前。已新增可选`task-first-1`排序及独立执行版本`case-diagnosis-research-2`，优先任务、病例及可用影像线索，保留全部来源划分和医学准入要求；排序只用于检索，不能证明标签正确。新策略与旧策略的确定性对照及旧接口专项47项通过，尚未购买新生产调用，不能宣称已提高真实产率。
 
@@ -65,7 +65,7 @@
 
 新增 JATS 来源契约识别 Case Description、Clinical Case、Patient History 等章节。它从唯一病例章节出发，纳入紧邻且同级的 Timeline、Diagnostic Assessment 等受支持章节，保留每个段落及图像引用的原文位置。既有来源校验继续检查单病例主体、跨来源重复、图像阶段、骨病灶关联及终诊依据。对历史训练候选，只有缓存原文通过新结构检查、且从未采集为病例的章节类拒绝进入重查。
 
-发布的[非商业研究包 v2](../../../../datasets/bone_tumor/releases/bone-case-diagnosis-research-v2/)累计 60 个来源病例组、117 条样本，使用 112 张原图。58 组有原文病理确诊，2 组有明确临床终诊。患者及检查数仍未知。
+发布的非商业研究包 v2 `../datasets/bone_tumor/releases/bone-case-diagnosis-research-v2/`累计 60 个来源病例组、117 条样本，使用 112 张原图。58 组有原文病理确诊，2 组有明确临床终诊。患者及检查数仍未知。
 
 | 划分 | 来源病例组 | 样本 | 本轮新增病例组 | 本轮新增样本 |
 |---|---:|---:|---:|---:|
@@ -79,12 +79,12 @@
 
 117 条样本全量通过 TRL 和 LLaMA-Factory 的真实预处理，分别执行 30 与 30 批并检查 941 与 941 个答案监督 tokens。全量回归 3,268 项通过，最终专项测试 51 项通过。原文引用、图像字节、像素别名、来源分组和推理凭据审计通过。完成后重跑验证 1019 个文件摘要一致，新增网络请求、模型调用和预处理进程均为 0。发布包含 242 个文件，共 19,308,412 bytes。本轮未启动训练，质量检查未包含独立医学验证。
 
-[章节扩充审计](../../../runs/bone-diagnosis-research-v2/section-expansion-audit.json) · [交付汇总](../../../runs/bone-diagnosis-research-v2/delivery-summary.json) · [双框架预处理](../../../runs/bone-diagnosis-research-v2/framework-preprocessing/report.json)
+章节扩充审计 `runs/bone-diagnosis-research-v2/section-expansion-audit.json` · 交付汇总 `runs/bone-diagnosis-research-v2/delivery-summary.json` · 双框架预处理 `runs/bone-diagnosis-research-v2/framework-preprocessing/report.json`
 
 
 ## 2026-11-15 下载前筛查与训练续批
 
-非商业研究包 v3 累计 74 个来源病例组、145 条样本。训练 103 条、验证 22 条、测试 20 条。本轮新增 24 条训练样本，距千条目标还差 897 条。全部样本通过双框架预处理。 [数据包](../../../../datasets/bone_tumor/releases/bone-case-diagnosis-research-v3/)
+非商业研究包 v3 累计 74 个来源病例组、145 条样本。训练 103 条、验证 22 条、测试 20 条。本轮新增 24 条训练样本，距千条目标还差 897 条。全部样本通过双框架预处理。 数据包 `../datasets/bone_tumor/releases/bone-case-diagnosis-research-v3/`
 
 | 划分 | 来源病例组 | 样本 | 本轮新增样本 |
 |---|---:|---:|---:|
@@ -104,4 +104,4 @@
 
 完整回归 3,272 项通过，专项测试 54 项通过。原文引用、图像摘要、来源划分和模型凭据审计通过。对全部 145 条样本实际执行 TRL 与 LLaMA-Factory 预处理。完成状态复跑校验 943 个文件的摘要一致，新增网络、推理和预处理调用均为 0。发布包含 283 个文件，共 23,638,931 字节。医学标签来自原文和自动审核。
 
-[筛查审计](../../../runs/bone-diagnosis-research-v3/screening-audit.json) · [交付汇总](../../../runs/bone-diagnosis-research-v3/delivery-summary.json) · [预处理凭据](../../../runs/bone-diagnosis-research-v3/framework-preprocessing/report.json)
+筛查审计 `runs/bone-diagnosis-research-v3/screening-audit.json` · 交付汇总 `runs/bone-diagnosis-research-v3/delivery-summary.json` · 预处理凭据 `runs/bone-diagnosis-research-v3/framework-preprocessing/report.json`

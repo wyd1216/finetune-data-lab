@@ -29,10 +29,10 @@
 
 ```bash
 .venv/bin/finetune-data verify-frameworks runs/live-codex-smoke-v3/dataset \
-  --processor /data/workdir/collection/wyd/LLM/models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
+  --processor ../../models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
   --output runs/framework-validation \
-  --trl-python /data/workdir/collection/wyd/LLM/Model_tuning/hf-finetune-lab/.venv/bin/python \
-  --llamafactory-python /data/workdir/collection/wyd/LLM/Model_tuning/llm-finetune-lab/.venv/bin/python
+  --trl-python ../hf-finetune-lab/.venv/bin/python \
+  --llamafactory-python ../llm-finetune-lab/.venv/bin/python
 ```
 
 这次验收只读使用相邻项目现有解释器，未修改其依赖或仓库。worker 设置 CPU、离线加载、禁写 Python bytecode 和临时缓存。模型路径必须为已经取得的本地 processor 快照。

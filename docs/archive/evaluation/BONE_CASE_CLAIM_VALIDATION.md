@@ -26,7 +26,7 @@
 
 严格术前策略结果为 **0 例、0 图**。默认保留未知与确认术前是不同事实；没有证明同日、同次检查或同一治疗阶段。整图混合阶段采用保守排除，没有自动裁图或手工面板标注。
 
-回放：[阶段报告](../../../runs/bone-case-phase-study-v1/production-replay.json)；规则摘要 `5e653cf2a09653318b7927c3e53535261708ca37b1e816a04c88cbb5bda0ba8f`。
+回放：阶段报告 `runs/bone-case-phase-study-v1/production-replay.json`；规则摘要 `5e653cf2a09653318b7927c3e53535261708ca37b1e816a04c88cbb5bda0ba8f`。
 
 ## 真实 Codex 重建结果
 
@@ -47,11 +47,11 @@
 
 工程交付与指定自动检查已通过；训练预处理已通过。未加载模型权重、未训练，独立医学质量、疾病队列准入及训练收益仍未验证。更新后的规则没有重新认证旧数据。
 
-验证工件集中在 [本轮验收目录](../../../runs/bone-case-claims-v1-validation/)：框架报告、恢复检查、原文／图像绑定审计、代码复核及回归日志。共享交付及最终回执记录具体发布状态。
+验证工件集中在 本轮验收目录 `runs/bone-case-claims-v1-validation/`：框架报告、恢复检查、原文／图像绑定审计、代码复核及回归日志。共享交付及最终回执记录具体发布状态。
 
 最终完整回归 **797 passed**（73.03 秒）；原实际运行恢复复验零新调用，包内所有文件及用量账本保持不变。代码审查发现的父包变址恢复问题已修复，并以合成中断／搬迁反例验证明确拒绝、不产生空包。
 
-共享包：[bone-case-claims-v1](../../../../datasets/bone_tumor/releases/bone-case-claims-v1/)；[最终验收回执](../../../../datasets/bone_tumor/releases/bone-case-claims-v1.validation.json)。发布前后 32 个文件、2,626,515 bytes 全部摘要一致，原运行位置保留兼容链接。包内 `report.json` 保留导出时尚未运行框架检查的历史状态，后续通过结果由绑定同一 manifest 的外部验收回执记录，没有就地改写冻结包。
+共享包：bone-case-claims-v1 `../datasets/bone_tumor/releases/bone-case-claims-v1/`；最终验收回执 `../datasets/bone_tumor/releases/bone-case-claims-v1.validation.json`。发布前后 32 个文件、2,626,515 bytes 全部摘要一致，原运行位置保留兼容链接。包内 `report.json` 保留导出时尚未运行框架检查的历史状态，后续通过结果由绑定同一 manifest 的外部验收回执记录，没有就地改写冻结包。
 
 ## 复现
 

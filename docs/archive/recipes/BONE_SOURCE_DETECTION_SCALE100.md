@@ -1,6 +1,6 @@
 # 骨病灶来源参考：100 条存在性与条件定位扩量
 
-日期：2026-11-04。已发布 [bone-detection-v2](../../../../datasets/bone_tumor/releases/bone-detection-v2/)：**100 条／100 张训练图，50 条阳性定位＋50 条来源正常对照**。沿用独立 schema 7／`btxrd-source-detection-1`，只扩大既有配方的样本范围；构建、独立来源工程复核、两套真实训练预处理、完成恢复和发布完整性均已通过。
+日期：2026-11-04。已发布 bone-detection-v2 `../datasets/bone_tumor/releases/bone-detection-v2/`：**100 条／100 张训练图，50 条阳性定位＋50 条来源正常对照**。沿用独立 schema 7／`btxrd-source-detection-1`，只扩大既有配方的样本范围；构建、独立来源工程复核、两套真实训练预处理、完成恢复和发布完整性均已通过。
 
 这是单张 XR＋文本指令的来源参考监督。目标是构建可复验、可进入指定训练预处理的数据；患者／检查身份未知，全部保留一个 BTXRD 来源组、仅用于 train。50／50 是工程配方比例，不是临床患病率。来源类别、几何和预处理验收均不构成独立医学验证，也没有建立训练收益。
 
@@ -8,7 +8,7 @@
 
 此前 [20 条混合试产](BONE_SOURCE_DETECTION_PILOT.md)已经验证带状态的答案协议，可以区分有目标、无目标和推理弃答。本轮把同一任务扩大至 100 条，检验更多原图尺寸、正常类别及阳性框在相同证据链、隔离规则和训练变换下能否稳定交付；不通过增加模型调用或降低监督门槛获得数量。
 
-阳性从已冻结的 [100 条定位母包 bone-localization-v2](../../../../datasets/bone_tumor/releases/bone-localization-v2/)选择；正常对照从已审计的 1,855 个全来源单例像素候选中选择。候选规模只说明可筛选上界，不代表本轮交付量。没有新增人工逐例标注，来源原件、历史训练包和评估材料保持冻结。
+阳性从已冻结的 100 条定位母包 bone-localization-v2 `../datasets/bone_tumor/releases/bone-localization-v2/`选择；正常对照从已审计的 1,855 个全来源单例像素候选中选择。候选规模只说明可筛选上界，不代表本轮交付量。没有新增人工逐例标注，来源原件、历史训练包和评估材料保持冻结。
 
 本轮数据生产预算为模型调用 0、影像下载 0、训练启动 0。复用本地已有图像与原始监督，不把它称为新来源采集。代理开发、文档和复核的计算开销未计入数据生产账本，不能据此称整个项目零成本。
 
@@ -62,7 +62,7 @@
 
 ## 实际验收结果
 
-构建和独立复验结果分别见[构建摘要](../../../runs/bone-detection-scale100-review-v1/build-summary.json)与[独立工程复核](../../../runs/bone-detection-scale100-review-v1/independent-review.json)。包 manifest SHA-256 为 `60a6d5fe8611617e23315055cf457363d451b8ca55fabde7b53f75519f2c81bd`。本轮框架、恢复及[版本验收回执](../../../../datasets/bone_tumor/releases/bone-detection-v2.validation.json)均绑定该清单，各阶段成绩分别记录。
+构建和独立复验结果分别见构建摘要 `runs/bone-detection-scale100-review-v1/build-summary.json`与独立工程复核 `runs/bone-detection-scale100-review-v1/independent-review.json`。包 manifest SHA-256 为 `60a6d5fe8611617e23315055cf457363d451b8ca55fabde7b53f75519f2c81bd`。本轮框架、恢复及版本验收回执 `../datasets/bone_tumor/releases/bone-detection-v2.validation.json`均绑定该清单，各阶段成绩分别记录。
 
 | 验收项 | 本轮实际状态 |
 | --- | --- |
@@ -76,15 +76,15 @@
 | 输入及 155 个冻结文件不变性 | 19 个冻结输入和 155 个实现／测试文件均已对照不变。 |
 | 版本发布 | 已独立发布 `bone-detection-v2`；281 个包文件、53,366,632 bytes，逐文件大小与 SHA256 均一致，v1 保持不变。 |
 
-本轮没有运行时变更，复用上轮 **2,256 passed** 的冻结回归基线；本轮已经比较 155 个实现／测试文件身份，均未改变，没有重新运行这 2,256 项。原始日志见[上轮回归记录](../../../runs/bone-detection-review-v1/pytest.log)。本轮开始状态和基线绑定分别见[输入冻结记录](../../../runs/bone-detection-scale100-review-v1/before.json)与[实现冻结记录](../../../runs/bone-detection-scale100-review-v1/runtime-freeze.json)。
+本轮没有运行时变更，复用上轮 **2,256 passed** 的冻结回归基线；本轮已经比较 155 个实现／测试文件身份，均未改变，没有重新运行这 2,256 项。原始日志见上轮回归记录 `runs/bone-detection-review-v1/pytest.log`。本轮开始状态和基线绑定分别见输入冻结记录 `runs/bone-detection-scale100-review-v1/before.json`与实现冻结记录 `runs/bone-detection-scale100-review-v1/runtime-freeze.json`。
 
-[完成恢复回执](../../../runs/bone-detection-scale100-review-v1/resume-verification.json)记录本批全部 285 个运行文件在复验前后的 SHA256、大小及修改时间一致；没有覆盖 `result.json` 或补写受损凭据。19 个既有输入及 155 个实现／测试文件的身份对照也均通过。没有新增模型调用、影像下载或训练。
+完成恢复回执 `runs/bone-detection-scale100-review-v1/resume-verification.json`记录本批全部 285 个运行文件在复验前后的 SHA256、大小及修改时间一致；没有覆盖 `result.json` 或补写受损凭据。19 个既有输入及 155 个实现／测试文件的身份对照也均通过。没有新增模型调用、影像下载或训练。
 
-[发布回执](../../../runs/bone-detection-scale100-review-v1/publication.json)记录共享 [bone-detection-v2](../../../../datasets/bone_tumor/releases/bone-detection-v2/)的 281 个文件、53,366,632 bytes 及逐文件大小／摘要一致性。发布保留同一目录 inode；原运行数据路径保留指向共享版本的相对符号链接。包清单与原件未因旁路验收而改写，实际完成项记录在[外置版本验收文件](../../../../datasets/bone_tumor/releases/bone-detection-v2.validation.json)。
+发布回执 `runs/bone-detection-scale100-review-v1/publication.json`记录共享 bone-detection-v2 `../datasets/bone_tumor/releases/bone-detection-v2/`的 281 个文件、53,366,632 bytes 及逐文件大小／摘要一致性。发布保留同一目录 inode；原运行数据路径保留指向共享版本的相对符号链接。包清单与原件未因旁路验收而改写，实际完成项记录在外置版本验收文件 `../datasets/bone_tumor/releases/bone-detection-v2.validation.json`。
 
 ## 两个训练框架的实际结果
 
-[真实框架摘要](../../../runs/bone-detection-scale100-review-v1/framework-summary.json)绑定本次包，而非继承旧 20 条成绩。
+真实框架摘要 `runs/bone-detection-scale100-review-v1/framework-summary.json`绑定本次包，而非继承旧 20 条成绩。
 
 | 项目 | TRL | LLaMA-Factory |
 | --- | --- | --- |
@@ -101,7 +101,7 @@
 
 ## 评分控制和独立评估缺口
 
-[评分控制记录](../../../runs/bone-detection-scale100-review-v1/score-controls.json)使用真实包的参考回放及构造输出，没有调用模型。它验证指标能发现预先确定的错误，不是模型准确率。
+评分控制记录 `runs/bone-detection-scale100-review-v1/score-controls.json`使用真实包的参考回放及构造输出，没有调用模型。它验证指标能发现预先确定的错误，不是模型准确率。
 
 | 控制输出 | 实际结果 |
 | --- | --- |
@@ -114,7 +114,7 @@
 
 存在性使用固定 100 条参考，定位使用固定 50 条阳性参考。IoU 和阈值只描述与声明原框的相对几何一致性；不构成临床合格线。高图像覆盖不能替代准确定位，未知、无效和弃答也不应转成阴性。
 
-本轮尚未建成任务匹配、患者独立的临床正负评估参考。来源可用性与患者隔离的当前证据见[独立评估准备度报告](../../../runs/bone-detection-scale100-review-v1/patient-evaluation-readiness.md)；外部元数据候选不计为已取得或已验证的评估样本。
+本轮尚未建成任务匹配、患者独立的临床正负评估参考。来源可用性与患者隔离的当前证据见独立评估准备度报告 `runs/bone-detection-scale100-review-v1/patient-evaluation-readiness.md`；外部元数据候选不计为已取得或已验证的评估样本。
 
 ## 复现与证据入口
 
@@ -136,6 +136,6 @@
 
 `score-detection-package DATASET --predictions FILE --output NEW-SCORE.json` 可对外部预测独立评分。当前本轮只做参考回放与构造错误，不运行生成／视觉评估模型。真实框架验收须使用本轮全部 100 条和相应旁路报告；包内导出时冻结的 `framework_preprocessing=not_run` 不在事后改写。
 
-本轮工作目录为 `runs/bone-detection-scale100-v1`，验收目录为 `runs/bone-detection-scale100-review-v1`。构建、独立复核、框架、恢复、评分控制和发布的实际证据链接均见上文，各项绑定同一个包 manifest；共享入口和[版本验收回执](../../../../datasets/bone_tumor/releases/bone-detection-v2.validation.json)可供其他子项目复用。
+本轮工作目录为 `runs/bone-detection-scale100-v1`，验收目录为 `runs/bone-detection-scale100-review-v1`。构建、独立复核、框架、恢复、评分控制和发布的实际证据链接均见上文，各项绑定同一个包 manifest；共享入口和版本验收回执 `../datasets/bone_tumor/releases/bone-detection-v2.validation.json`可供其他子项目复用。
 
-工程交付、自动来源／几何检查、真实训练预处理和训练收益分开报告。本轮已达到 100 条，仍未达到 1,000–3,000 条启动目标，也没有因此建立患者独立测试、临床诊断可靠性或跨模态诊断能力；下一阶段扩量前应优先处理[独立评估准备度报告](../../../runs/bone-detection-scale100-review-v1/patient-evaluation-readiness.md)列出的任务参考与患者／检查身份缺口。
+工程交付、自动来源／几何检查、真实训练预处理和训练收益分开报告。本轮已达到 100 条，仍未达到 1,000–3,000 条启动目标，也没有因此建立患者独立测试、临床诊断可靠性或跨模态诊断能力；下一阶段扩量前应优先处理独立评估准备度报告 `runs/bone-detection-scale100-review-v1/patient-evaluation-readiness.md`列出的任务参考与患者／检查身份缺口。

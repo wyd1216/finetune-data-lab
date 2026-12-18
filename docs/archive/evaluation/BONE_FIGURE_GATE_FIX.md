@@ -64,4 +64,4 @@ PMC13168125 已有独立针检与切除病理。零模型诊断确认，当前 v
 
 后续来源扩展应先确认有适合目标任务的征象／定位监督、阶段与整图关联，再进行有界推理。现有可靠标注可以复用；当前来源只有病理而没有可用视觉证据时，应自动拒绝并报告缺口，而非不断追加模型调用。
 
-核查材料：[原图门禁回放](../../../runs/bone-figure-gate-review-v1/original-caption-probes.json)、[真实来源零调用阻断](../../../runs/bone-figure-gate-review-v1/real-source-block-check.json)、[属性与来源可行性诊断](../../../runs/bone-figure-gate-review-v1/entity-source-feasibility.json)、[独立工程审查](../../../runs/bone-figure-gate-review-v1/independent-audit.json)、[历史发布与父运行检查](../../../runs/bone-figure-gate-review-v1/historical-and-parent-check.json)。
+核查材料：原图门禁回放 `runs/bone-figure-gate-review-v1/original-caption-probes.json`、真实来源零调用阻断 `runs/bone-figure-gate-review-v1/real-source-block-check.json`、属性与来源可行性诊断 `runs/bone-figure-gate-review-v1/entity-source-feasibility.json`、独立工程审查 `runs/bone-figure-gate-review-v1/independent-audit.json`、历史发布与父运行检查 `runs/bone-figure-gate-review-v1/historical-and-parent-check.json`。

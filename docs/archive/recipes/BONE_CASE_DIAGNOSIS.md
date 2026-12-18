@@ -47,7 +47,7 @@
 
 ## 真实执行结果
 
-2026-11-12完成首轮有界构建，运行目录为`runs/bone-diagnosis-pilot-v1/`，共享发布为[bone-case-diagnosis-v1](../../../../datasets/bone_tumor/releases/bone-case-diagnosis-v1/)。状态 **partial**：100候选文献上限已到，未达到20病例目标。旧包未改写，新增共享索引条目不改变训练资格或医学验证状态。
+2026-11-12完成首轮有界构建，运行目录为`runs/bone-diagnosis-pilot-v1/`，共享发布为bone-case-diagnosis-v1 `../datasets/bone_tumor/releases/bone-case-diagnosis-v1/`。状态 **partial**：100候选文献上限已到，未达到20病例目标。旧包未改写，新增共享索引条目不改变训练资格或医学验证状态。
 
 |交付指标|实际结果|
 |---|---|
@@ -61,13 +61,13 @@
 
 有界流程实际为 **100候选文献 → 20个取得原文／图像的单病例记录 → 19次诊断抽取 → 9次来源／影像复核 → 6个接受病例**。问法和短答案接口由模板确定，没有追加自由问答生成。实际未触发引用修复。
 
-消耗为28次Codex调用（19抽取＋9复核）、895,999 reported tokens，全部调用用量已报告；平均每合格来源病例4.67次调用／149,333.17 reported tokens，包含未通过材料消耗，不是批量成本预测或美元报价。新增126次HTTP尝试、2,733,718 bytes；复用212个已验证HTTP对象，历史消耗未退款。[构建报告](../../../runs/bone-diagnosis-pilot-v1/report.json)
+消耗为28次Codex调用（19抽取＋9复核）、895,999 reported tokens，全部调用用量已报告；平均每合格来源病例4.67次调用／149,333.17 reported tokens，包含未通过材料消耗，不是批量成本预测或美元报价。新增126次HTTP尝试、2,733,718 bytes；复用212个已验证HTTP对象，历史消耗未退款。构建报告 `runs/bone-diagnosis-pilot-v1/report.json`
 
-两套真实框架均覆盖全部10行、6病例、18次图像引用，分别按4／4／2行分三批（对应8／8／2图），各96个完整答案监督tokens；检查全图像素、实际图序、prompt／padding屏蔽、答案边界及截断和图序反例。临时loader包含验证行仅作CPU预处理，没有改变正式划分。总实测34.14秒，没有加载模型权重或训练。[框架凭据](../../../runs/bone-diagnosis-pilot-v1/framework-preprocessing/report.json)
+两套真实框架均覆盖全部10行、6病例、18次图像引用，分别按4／4／2行分三批（对应8／8／2图），各96个完整答案监督tokens；检查全图像素、实际图序、prompt／padding屏蔽、答案边界及截断和图序反例。临时loader包含验证行仅作CPU预处理，没有改变正式划分。总实测34.14秒，没有加载模型权重或训练。框架凭据 `runs/bone-diagnosis-pilot-v1/framework-preprocessing/report.json`
 
-专项及旧接口回归106项通过，完整回归 **3,241项通过／151.46秒**。额外原件审计从原始XML独立恢复精确引句，检查已采集全量图像的文献别名、原分组、v8排除及模型请求／响应链，六例均通过；不把工程审计称作独立医学确认。[回归日志](../../../runs/bone-diagnosis-pilot-v1/full-regression.log)、[原件审计](../../../runs/bone-diagnosis-pilot-v1/independent-audit.json)
+专项及旧接口回归106项通过，完整回归 **3,241项通过／151.46秒**。额外原件审计从原始XML独立恢复精确引句，检查已采集全量图像的文献别名、原分组、v8排除及模型请求／响应链，六例均通过；不把工程审计称作独立医学确认。回归日志 `runs/bone-diagnosis-pilot-v1/full-regression.log`、原件审计 `runs/bone-diagnosis-pilot-v1/independent-audit.json`
 
-实际运行完整恢复命令，核对当时496个运行文件摘要全部不变，新下载／模型调用／预处理worker均为0；退出码2如实保留partial。共享发布复制后逐文件复核并新增外置验收回执，原目录及历史资产保持不变。[恢复记录](../../../runs/bone-diagnosis-pilot-v1/resume-verification.json)、[共享验收回执](../../../../datasets/bone_tumor/releases/bone-case-diagnosis-v1.validation.json)
+实际运行完整恢复命令，核对当时496个运行文件摘要全部不变，新下载／模型调用／预处理worker均为0；退出码2如实保留partial。共享发布复制后逐文件复核并新增外置验收回执，原目录及历史资产保持不变。恢复记录 `runs/bone-diagnosis-pilot-v1/resume-verification.json`、共享验收回执 `../datasets/bone_tumor/releases/bone-case-diagnosis-v1.validation.json`
 
 ## 为什么未达到20病例，以及下一批优先项
 
@@ -75,6 +75,6 @@
 
 另14篇在整图／阶段、来源抽取或复核环节退出，具体包括没有明确终诊、原文限定或冲突、仅有肺／脑转移影像、骨中心关联不明、混合手术／随访面板及不可靠临床背景。未把它们转换为阴性，也没有删除限定以提高产量。
 
-冻结池仍有864文献组未经本轮处理，公开来源没有被证明耗尽。利用已有本地索引得到56组具有“CC BY放射图像＋单病例”线索的剩余候选（train=53、validation=3、test=0），仅是下一轮原文预检线索，不能计为合格病例。当前测试缺口尤其需要更合适的新来源或对有明确原文依据的病例结构做适配。[缺口报告](../../../runs/bone-diagnosis-pilot-v1/gap-report.json)、[未处理来源线索](../../../runs/bone-diagnosis-pilot-v1/next-source-hints.json)
+冻结池仍有864文献组未经本轮处理，公开来源没有被证明耗尽。利用已有本地索引得到56组具有“CC BY放射图像＋单病例”线索的剩余候选（train=53、validation=3、test=0），仅是下一轮原文预检线索，不能计为合格病例。当前测试缺口尤其需要更合适的新来源或对有明确原文依据的病例结构做适配。缺口报告 `runs/bone-diagnosis-pilot-v1/gap-report.json`、未处理来源线索 `runs/bone-diagnosis-pilot-v1/next-source-hints.json`
 
 下一批应先利用已有拒绝收据排除已知不支持的版本，再检查原始JATS结构和补充未曝光测试来源；保留既有冻结划分。直接提高生成预算或重复评估相同CT候选不能解决本轮瓶颈。该小包可用于研究流程验证，尚不支持稳定诊断性能结论、独立患者泛化或1,000～3,000条主集规模声明。

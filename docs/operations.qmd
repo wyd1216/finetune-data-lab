@@ -1,0 +1,37 @@
+# 预算、缓存与恢复
+
+## 先确定一次运行的边界
+
+`configs/default.yaml` 分别限制候选数、记录数、下载字节、模型调用和 token。目标量与额度相互独立。增加 `--target` 无法使已耗尽的合格来源自动增加。来源耗尽或预算触顶时查看 `result.json` 的 `accepted_count`、`target_count` 和 `stop_reason`，按实际缺口解读 `partial`。
+
+- **付费 API** 需要授权端点、明确的输入输出价格和正预算。`ai.py` 按请求摘要查找缓存，校验响应结构。新尝试在发送前预约用量，重试和续跑沿用累计账本。用量不明时先查账。
+- **Codex** 走单独的后端。调用次数、超时和已报告 token 限制不能作为订阅账户的硬美元上限。合成 `demo` 使用固定响应，不消费这些服务。
+- **缓存与检查点** 可避免重复调用和下载。检查任务、来源和模型绑定后再复用。保留失败记录，避免把缓存命中计作新推理。
+
+## QA 续跑如何决定下一步
+
+`finetune-data run` 的同一任务可保留原参数、原 `--run-dir` 并增加 `--resume`。先核对授权与剩余额度。`demo` 只用于新建演示。来源专用脚本的续跑条件见[版本兼容说明](archive/design/RECIPE_COMPATIBILITY.md)。
+
+```{mermaid}
+flowchart TB
+    A["取得运行锁"] --> B{"运行参数与绑定相符？"}
+    B -->|否| C["停止并排查差异"]
+    B -->|是| D{"已有交付包？"}
+    D -->|是| E["复验已有包"]
+    D -->|否| F["校验已有检查点"]
+    F --> G["复用有效记录和请求缓存"]
+    G --> H["按剩余额度处理缺口"]
+    H --> I["导出并验包"]
+    classDef stop fill:#fff1dc,stroke:#995a21,color:#5b340d
+    class C stop
+```
+
+| 观察位置 | 复核内容 |
+|:---|:---|
+| `invocation.json`、`task.json` | `RunLock` 保护运行目录。校验任务、配置、提示版本及已绑定的清单指纹 |
+| `model_provenance.json`、`collected.json` | 未完成任务检查模型与适配器身份、采集记录摘要。差异需要排查，不能手改摘要继续 |
+| `records.json`、`normalization_issues.json` | 查看规范化后保留的记录与排除原因 |
+| `dataset/`、`result.json` | 若包已存在，先验包并比较配置指纹。结果缺失时从有效包恢复，已有结果须一致 |
+| `failure.json`、`pipeline_events.jsonl` | 检查异常类型和已执行阶段，区分构建失败、未达目标和已完成 |
+
+`tests/test_pipeline.py` 覆盖完成后零调用恢复、发布后中断、采集内容被改、模型身份变化和预算中止。只需合成材料即可重现这些分支。

@@ -1,6 +1,6 @@
 # 患者分组评估参考：新阳性储备与阴性来源缺口
 
-日期：2026-11-04。本阶段已取得并发布 **17 张 GRAZ 原始腕部 XR、17 份原始标注及 17 张固定显示图，覆盖 10 位来源患者**。17 个单 polygon 定位参考全部通过原件与几何复核；这些是来源相对阳性储备，不是 17 位患者、临床诊断真值或完整正负临床测试集。训练集保持 [bone-detection-v3](../../../../datasets/bone_tumor/releases/bone-detection-v3/) 的 **1,000 条**，本轮新增训练行和模型调用均为 0，没有启动训练。
+日期：2026-11-04。本阶段已取得并发布 **17 张 GRAZ 原始腕部 XR、17 份原始标注及 17 张固定显示图，覆盖 10 位来源患者**。17 个单 polygon 定位参考全部通过原件与几何复核；这些是来源相对阳性储备，不是 17 位患者、临床诊断真值或完整正负临床测试集。训练集保持 bone-detection-v3 `../datasets/bone_tumor/releases/bone-detection-v3/` 的 **1,000 条**，本轮新增训练行和模型调用均为 0，没有启动训练。
 
 ## 为什么先完成这一步
 
@@ -18,27 +18,27 @@
 
 ## 实际资产与用途
 
-共享入口为 [graz-patient-positive-reserve-v1](../../../../datasets/benchmarks/graz-patient-positive-reserve-v1/)，原运行目录保留相对链接；[外置验收回执](../../../../datasets/benchmarks/graz-patient-positive-reserve-v1.validation.json)绑定 manifest。包共 **159 文件、56,223,054 bytes**，其中原图与显示图各 17 张，是同一批数据的两种表示，不应相加为 34 个独立病例。全部为 evaluation_reserve，没有训练适配器或 SFT。
+共享入口为 graz-patient-positive-reserve-v1 `../datasets/benchmarks/graz-patient-positive-reserve-v1/`，原运行目录保留相对链接；外置验收回执 `../datasets/benchmarks/graz-patient-positive-reserve-v1.validation.json`绑定 manifest。包共 **159 文件、56,223,054 bytes**，其中原图与显示图各 17 张，是同一批数据的两种表示，不应相加为 34 个独立病例。全部为 evaluation_reserve，没有训练适配器或 SFT。
 
 患者 ID 只在固定 GRAZ v2 来源内可靠。27 是 CSV 的患者＋study_number 组合键，不是独立核实的临床检查数；跨来源患者独立性、临床真值和模型预训练曝光未知。来源为儿童腕部 bonelesion 类别，不说明恶性、病理或全身骨肿瘤诊断。患者 674、2737 曾有开发用原标注探针，故不称全流程盲测；本阶段这些新图未调用模型。
 
 框依据原 polygon 顶点极值，连续边界按宽高归一化至 0–1000，最小边 floor、最大边 ceil，不栅格化加一或改变原图。原图保留 16 位数值身份，显示复用固定全范围 `png-u16-fullrange-round-1`，没有逐图增强、裁剪或标注叠加。这是数值／配对验收，非医学显示或诊断准确率证明。
 
-本次完整离线回归 **2,399 passed**；[独立原件复核](../../../runs/bone-patient-reference-readiness-v1/independent-reference-audit.json)、[恢复回执](../../../runs/bone-patient-reference-readiness-v1/resume-verification.json)及[评分接口控制](../../../runs/bone-patient-reference-readiness-v1/scoring-adapter-controls.json)分别记录。参考回放 IoU=1、全弃答覆盖率=0、缺测数=17 仅验证评分逻辑，不是模型表现。现有 `evaluate-detection` 仍保留原固定 12 患者契约；新储备的模型评估需另立协议／适配与调用预算，不把本次准备等同已完成推理或训练预处理。
+本次完整离线回归 **2,399 passed**；独立原件复核 `runs/bone-patient-reference-readiness-v1/independent-reference-audit.json`、恢复回执 `runs/bone-patient-reference-readiness-v1/resume-verification.json`及评分接口控制 `runs/bone-patient-reference-readiness-v1/scoring-adapter-controls.json`分别记录。参考回放 IoU=1、全弃答覆盖率=0、缺测数=17 仅验证评分逻辑，不是模型表现。现有 `evaluate-detection` 仍保留原固定 12 患者契约；新储备的模型评估需另立协议／适配与调用预算，不把本次准备等同已完成推理或训练预处理。
 
 ## 阴性参考为何仍有缺口
 
-[MURA 本轮官方访问核查](../../../runs/bone-patient-reference-readiness-v1/mura-access-review.md)得到新的明确证据：固定版本 API 返回 `publicAccessLevel=metadata`、`accessLevel=metadata`、`sampleConfiguration=null`，当前没有匿名图像／样本访问。平台支持部分匿名公开数据，障碍是本数据集的实际访问级别；不是所有 Redivis API 都需要账号。[官方数据入口](https://stanford.redivis.com/datasets/cv1a-apytk3j44?v=1.0)、[本次读取的 API](https://redivis.com/api/v1/datasets/AIMI.mura_msk_xrays:cv1a:v1_0)。
+MURA 本轮官方访问核查 `runs/bone-patient-reference-readiness-v1/mura-access-review.md`得到新的明确证据：固定版本 API 返回 `publicAccessLevel=metadata`、`accessLevel=metadata`、`sampleConfiguration=null`，当前没有匿名图像／样本访问。平台支持部分匿名公开数据，障碍是本数据集的实际访问级别；不是所有 Redivis API 都需要账号。[官方数据入口](https://stanford.redivis.com/datasets/cv1a-apytk3j44?v=1.0)、[本次读取的 API](https://redivis.com/api/v1/datasets/AIMI.mura_msk_xrays:cv1a:v1_0)。
 
 MURA 的原 normal／abnormal 是检查级广义肌骨监督，取得授权后也应另立来源正常任务，保留患者及全部视角；不能直接拼接为本项目骨肿瘤临床二分类真值。实际影像、患者目录及具体使用条款尚未取得。本轮没有注册、接受新协议或发送申请消息。
 
-[替代来源核查](../../../runs/bone-patient-reference-readiness-v1/alternative-sources-review.md)确认 BTXRD 目前官方仍只有原 v1／单一归档，无新增可靠患者映射；镜像或论文声称患者划分不能补造该字段。Rambam 原作者队列具有更匹配的 normal、病灶框及患者划分描述，但数据按请求提供，原包、许可及映射尚未取得。CNUH 等候选也尚未完成可获取性与身份核验。以上不是全领域穷尽结论，本轮新取得任务匹配的临床阴性参考为 **0**。
+替代来源核查 `runs/bone-patient-reference-readiness-v1/alternative-sources-review.md`确认 BTXRD 目前官方仍只有原 v1／单一归档，无新增可靠患者映射；镜像或论文声称患者划分不能补造该字段。Rambam 原作者队列具有更匹配的 normal、病灶框及患者划分描述，但数据按请求提供，原包、许可及映射尚未取得。CNUH 等候选也尚未完成可获取性与身份核验。以上不是全领域穷尽结论，本轮新取得任务匹配的临床阴性参考为 **0**。
 
 ## 预算、发布修复及防泄漏边界
 
 采集上限 80 HTTP／60 MB，实际 **68 次 HTTP、14,620,791 响应体 bytes**，没有失败或未知传输，成员 CRC 与长度通过；不是全 ZIP MD5 验证。另有官方元数据 5 次本地 HTTP／20,119 bytes；网页工具共 38 次可见检索／打开操作，底层重定向与字节不可精确观测，没有将其混称为下载账本。模型调用、训练和新人工逐例标注为 0；本地开发计算未折算美元成本。
 
-发布时发现内部身份文件用整数版号，通用合并器要求字符串版号。保留原包全部字节，增加[外置身份适配清单](../../../../datasets/benchmarks/graz-patient-positive-reserve-v1.identities.json)，绑定原 manifest／身份文件摘要后合并为 [identity-union-v5](../../../../datasets/benchmarks/identity-union-v5.json)：**177 个显示身份、29 个原字节身份、2 篇原文献排除**。失败及恢复记录见[发布修复回执](../../../runs/bone-patient-reference-readiness-v1/publication-recovery.json)。没有重新下载、改写原图或改变参考标准。
+发布时发现内部身份文件用整数版号，通用合并器要求字符串版号。保留原包全部字节，增加外置身份适配清单 `../datasets/benchmarks/graz-patient-positive-reserve-v1.identities.json`，绑定原 manifest／身份文件摘要后合并为 identity-union-v5 `../datasets/benchmarks/identity-union-v5.json`：**177 个显示身份、29 个原字节身份、2 篇原文献排除**。失败及恢复记录见发布修复回执 `runs/bone-patient-reference-readiness-v1/publication-recovery.json`。没有重新下载、改写原图或改变参考标准。
 
 v5 只落实已获图像的字节／像素排除，通用合并器不执行 `patient_groups`。完整 50 图的患者预留作为独立来源约束保留；GRAZ 继续 evaluation-only。未来生产连接器须在采样前落实患者范围，不能将 34 次已知图像拦截称作未知同患者图像、任意裁剪或跨来源患者的全局保证。新骨任务可显式使用 `--benchmark-manifest ../datasets/benchmarks/identity-union-v5.json`；旧运行继续原 v4 及原指纹，不改写历史数据。
 

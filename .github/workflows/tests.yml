@@ -5,11 +5,31 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        extra: [api, curation]
+        extra: [api, curation, ct]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.12.0"
       - run: uv sync --locked --extra ${{ matrix.extra }}
-      - run: uv run --locked --extra ${{ matrix.extra }} pytest -q
+      - run: uv run --locked --extra ${{ matrix.extra }} pytest -q -rs
+
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.0"
+      - name: Reproduce the README examples
+        run: |
+          uv sync --locked
+          uv run --locked finetune-data demo --run-dir runs/my-first-demo
+          uv run --locked finetune-data verify runs/my-first-demo/dataset
+          uv run --locked python scripts/review_examples.py
+          uv run --locked python scripts/check_review_evidence.py
+      - uses: quarto-dev/quarto-actions/setup@v2
+        with:
+          version: "1.9.37"
+      - name: Build and check the offline book
+        run: make docs

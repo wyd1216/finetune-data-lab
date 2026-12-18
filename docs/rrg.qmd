@@ -23,7 +23,7 @@ RRG（放射学报告生成）将影像和任务指令配成训练输入，目�
 
 ## 路线二 · 从标注合成所见
 
-1. **冻结候选并标准化标注。** 校验图像身份、类别、原图坐标和逐实例对应关系，建立标签、框、轮廓三个证据条件。
+1. **冻结候选并标准化标注。** 按来源划分与评估预留确定可用组。校验图像身份、类别、原图坐标和逐实例对应关系，建立标签、框、轮廓三个证据条件。
 2. **先派生事实，再生成句子。** 依据阳性标签、框中心和轮廓覆盖得到可重算的事实。模板据此形成英文 Findings，另用语言模型在相同证据条件下生成对照文本。
 3. **逐句核验并交付。** 检查概念、位置、描述对象和事实覆盖。轮廓冲突时，若框独立通过可回退到框条件。每张合格图像保留一条证据最丰富的模板目标，语言模型对照及其通过情况单独保存。训练输入采用图像与固定指令，逐图标注放在审计材料中。
 
@@ -31,32 +31,36 @@ RRG（放射学报告生成）将影像和任务指令配成训练输入，目�
 
 ## 骨肿瘤及相关骨病变的版本选择
 
-先从[共享骨肿瘤 RRG 数据说明](../../datasets/bone_tumor/rrg.html)核对版本、划分、计数单位和许可。共享目录保存冻结包，`runs/` 保存构建过程和验收证据。
+仅有 Git 时可先读[结果与限制](results.qmd)。具备访问权限时，到共享目录核对版本、划分、计数单位和许可。数据说明在 `../datasets/bone_tumor/rrg.qmd`，各版本目录下有 `DATA_CARD.md`。`runs/` 保存构建过程和验收证据。
 
 **新建 BTXRD 训练视图时须排除已预留的 320 张校准图。** 使用 [XR v3](archive/sources/BONE_RRG_ACQUISITION.md#xr-v3) 的可用图像名单。旧版中的 `train` 标记记录当时的划分，不能据此将整包或历史定向组直接用于新训练。
 
 | 用途 | 版本与使用边界 |
 |:---|:---|
 | X 光小框与多问法实验 | [XR v3 本地候选](archive/sources/BONE_RRG_ACQUISITION.md#xr-v3)沿用 v2 标注，预留校准图。合成报告给一个中心格，全部区域另供定位监督。 |
-| X 光多区域研究 | [XR-RRG v2](../../datasets/bone_tumor/releases/btxrd-xr-rrg-v2/DATA_CARD.md)使用唯一配对的框与轮廓。保留多区域报告且排除校准图的模板抽样见[构建记录](archive/sources/BONE_RRG_ACQUISITION.md#xr-v2)。 |
-| X 光基线 | [BTXRD 3,000 张主包](../../datasets/bone_tumor/releases/btxrd-report-scale3000-v1/DATA_CARD.md)同时包含来源阳性和目标阴性。定向抽样视图取自主包，不能累加。患者和检查身份未知。 |
-| X 光评估 | HME v5 用于外生骨疣征象，[公开扩展验证](../../datasets/benchmarks/bone-xr-public-development-v1/DATA_CARD.md)按来源分别统计。GRAZ 用于儿童腕部回归，部分病例有开发曝光历史。测试分区保持冻结。 |
+| X 光多区域研究 | XR-RRG v2 使用唯一配对的框与轮廓。保留多区域报告且排除校准图的模板抽样见[构建记录](archive/sources/BONE_RRG_ACQUISITION.md#xr-v2)。 |
+| X 光基线 | BTXRD 3,000 张主包同时包含来源阳性和目标阴性。定向抽样视图取自主包，不能累加。患者和检查身份未知。 |
+| X 光评估 | HME v5 用于外生骨疣征象，公开扩展验证按来源分别统计。GRAZ 用于儿童腕部回归，部分病例有开发曝光历史。测试分区保持冻结。 |
 | 三维训练与评估 | CancerVerse CT 研究训练包和 PETWB-REP v2 按各自许可与划分使用。三维评估合集 v2 已包含 PETWB 的留出检查。DOLCHID、骨髓瘤和脊柱骨转移评估包分别使用。所有评估专用资产及衍生物均排除在训练之外。 |
 
 ### BTXRD 历史试产与标签
 
-[100 张 Findings](../../datasets/bone_tumor/releases/btxrd-findings-v1/DATA_CARD.md)用于验证标注到文本的转换，[同批报告 v2](../../datasets/bone_tumor/releases/btxrd-report-v2/DATA_CARD.md)补齐 Impression 和结构化标签，[千张报告](../../datasets/bone_tumor/releases/btxrd-report-scale1000-v1/DATA_CARD.md)扩展阳性覆盖。后续版本继承早期图像。各版重叠，不能拼接为独立训练集。[首批验收回执](../../datasets/bone_tumor/releases/btxrd-findings-v1.validation.json) · [试产记录与来源调查](archive/sources/BONE_RRG_ACQUISITION.md)
+历史包保存在 `../datasets/bone_tumor/releases/`。首批 `btxrd-findings-v1` 用 100 张图验证标注到文本的转换，同批 `btxrd-report-v2` 补齐 Impression 和结构化标签，`btxrd-report-scale1000-v1` 扩展阳性覆盖。这里的百张报告 v2 与上表的多区域 `btxrd-xr-rrg-v2` 是不同版本。后续版本继承早期图像，不能拼接为独立训练集。[试产记录与来源调查](archive/sources/BONE_RRG_ACQUISITION.md)
 
 报告与 `labels.jsonl` 按 `source_id` 配对。训练输入只含原图和指令，来源分型、病灶框、轮廓与诊断参考单独保留。图像内左右位置不能推断患者侧别，来源对照只支持对目标病灶的否定。标注驱动的对照须核验明确阴性依据、图文配对、唯一像素身份和训练监督边界。
 
 ### 扩量前的来源、隔离与预处理检查
 
-- 用 `rrg audit-history` 查看同一来源患者、检查和已知影像摘要的历史重叠。已发布划分、仅预留、模型校准、实际模型调用和不确定的中断分别记录。GRAZ v1 的验证与测试中分别有 12、10 位患者已在旧资产登记，其中分别有 8、3 位有实际调用记录。该版本适用于已知材料上的回归。新 GRAZ 构建在下载前排除历史患者。复跑当前来源预检时，所有已知骨病灶阳性患者均有历史记录，因此新独立队列停在预检。[历史审计](../runs/rrg-project-optimization-v1/graz-history-audit.json) · [来源预检](../runs/rrg-project-optimization-v1/graz-next-preflight/source-preflight.json)
-- 常规 CT 的 `--plan-only` 输出候选、病种、部位、参考类型与拒绝原因。120 个既有候选中，102 个通过下载前筛查，10 个仅命中归一化报告重复，进入身份待核队列。新下载使用持久账本，记录请求次数和数据体字节，未完成的请求按预约字节保留。CT 的完整期相与源回执分病例保存，导出失败时复用已核验的体数据。真实单期和四期样本的续跑均未重新下载或复制体数据。[CT 来源预检](../runs/rrg-project-optimization-v1/ct-source-preflight/source-preflight.json) · [续跑验收](../runs/rrg-project-optimization-v1/ct-pairing-resume.json)
-- `rrg preflight-ct` 在配有 PyTorch、nibabel、Transformers 和本地 tokenizer 的 Python 环境运行。它用完整 NIfTI 构建三维批次，检查体素轴、期相掩码及文本监督边界。4 次真实检查覆盖单期与多期，批次由三维卷积模块实际消费。预检回执可供 CT 下载门禁使用。目标预训练模型的适配仍需单独验收。[三维批次验收](../runs/rrg-project-optimization-v1/ct-volume-preflight.json)
-- `rrg preflight-medgemma-ct` 用本地 MedGemma 1.5 权重执行独立的模型前向检查。适配器从每期 NIfTI 全深度均匀取样，按来源期相和轴位顺序输入三窗二维切片，报告只参与答案监督。实际单期和四期检查分别使用 16 和 64 张切片，均通过图像标记、各期首尾图序、监督边界、无截断和有限损失检查。本轮未启动训练。该路线仍使用多张二维图，原生三维预训练模型适配和小病灶覆盖率待验证。[MedGemma 官方 CT 示例](https://github.com/Google-Health/medgemma/blob/main/notebooks/high_dimensional_ct_hugging_face.ipynb) · [本地前向回执](../runs/rrg-target-validation-v1/medgemma-ct-forward-16.json)
+以下为历史批次的观察，文中 `runs/` 路径用于授权工作区定位回执。
+
+- 用 `rrg audit-history` 查看同一来源患者、检查和已知影像摘要的历史重叠。已发布划分、仅预留、模型校准、实际模型调用和不确定的中断分别记录。GRAZ v1 的验证与测试中分别有 12、10 位患者已在旧资产登记，其中分别有 8、3 位有实际调用记录。该版本适用于已知材料上的回归。新 GRAZ 构建在下载前排除历史患者。复跑当前来源预检时，所有已知骨病灶阳性患者均有历史记录，因此新独立队列停在预检。历史审计 `runs/rrg-project-optimization-v1/graz-history-audit.json` · 来源预检 `runs/rrg-project-optimization-v1/graz-next-preflight/source-preflight.json`
+- 常规 CT 的 `--plan-only` 输出候选、病种、部位、参考类型与拒绝原因。120 个既有候选中，102 个通过下载前筛查，10 个仅命中归一化报告重复，进入身份待核队列。新下载使用持久账本，记录请求次数和数据体字节，未完成的请求按预约字节保留。CT 的完整期相与源回执分病例保存，导出失败时复用已核验的体数据。真实单期和四期样本的续跑均未重新下载或复制体数据。CT 来源预检 `runs/rrg-project-optimization-v1/ct-source-preflight/source-preflight.json` · 续跑验收 `runs/rrg-project-optimization-v1/ct-pairing-resume.json`
+- `rrg preflight-ct` 在配有 PyTorch、nibabel、Transformers 和本地 tokenizer 的 Python 环境运行。它用完整 NIfTI 构建三维批次，检查体素轴、期相掩码及文本监督边界。4 次真实检查覆盖单期与多期，批次由三维卷积模块实际消费。预检回执可供 CT 下载门禁使用。目标预训练模型的适配仍需单独验收。三维批次验收 `runs/rrg-project-optimization-v1/ct-volume-preflight.json`
+- `rrg preflight-medgemma-ct` 用本地 MedGemma 1.5 权重执行独立的模型前向检查。适配器从每期 NIfTI 全深度均匀取样，按来源期相和轴位顺序输入三窗二维切片，报告只参与答案监督。实际单期和四期检查分别使用 16 和 64 张切片，均通过图像标记、各期首尾图序、监督边界、无截断和有限损失检查。本轮未启动训练。该路线仍使用多张二维图，原生三维预训练模型适配和小病灶覆盖率待验证。[MedGemma 官方 CT 示例](https://github.com/Google-Health/medgemma/blob/main/notebooks/high_dimensional_ct_hugging_face.ipynb) · 本地前向回执 `runs/rrg-target-validation-v1/medgemma-ct-forward-16.json`
 
 公开原发恶性骨肿瘤 X 光评估仍缺少同时具备患者映射、可靠参考且可匿名下载的独立来源。已复核的湘雅多中心数据、Chosun 良性肿瘤队列和 Osaka 骨肉瘤队列有研究记录，未取得可匿名下载的原始队列与患者映射。NVIDIA NV-Reason-CT 可作为原生体数据候选，作者披露其训练使用 CancerVerse，因此 CancerVerse 上的通过只能用于接口兼容检查，独立评估仍需另选来源。[湘雅来源](https://zenodo.org/records/13858808) · [Chosun 研究](https://pmc.ncbi.nlm.nih.gov/articles/PMC12606321/) · [Osaka 研究](https://pmc.ncbi.nlm.nih.gov/articles/PMC11531945/) · [NV-Reason-CT 模型卡](https://huggingface.co/nvidia/NV-Reason-CT)
+
+下列命令需要相应的本地包，CT 预检另需已配置的处理器或模型环境。复验已有包时只执行对应的 `verify` 行。
 
 ```bash
 .venv/bin/finetune-data rrg audit-history ../datasets/benchmarks/graz-wrist-rrg-holdout-v1
@@ -66,7 +70,6 @@ finetune-data rrg preflight-ct ../datasets/bone_tumor/releases/bone-rrg-ct-train
 finetune-data rrg preflight-medgemma-ct ../datasets/bone_tumor/releases/bone-rrg-ct-training-research-v1 \
   --model /path/to/local/medgemma-1.5-4b-it --slices-per-phase 16 --max-tokens 18000 \
   --output runs/medgemma-ct-forward.json
-.venv/bin/finetune-data rrg build-hme-xr --run runs/hme-xr-rrg-holdout-v1 --download
 .venv/bin/finetune-data rrg verify ../datasets/benchmarks/hme-xr-rrg-holdout-v1
 ```
 

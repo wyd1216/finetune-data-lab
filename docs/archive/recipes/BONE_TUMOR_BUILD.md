@@ -10,14 +10,14 @@
 
 | 资产 | 位置 | 实际状态 |
 |---|---|---|
-| BTXRD 原始发布 | [raw/btxrd-v1](../../../../datasets/bone_tumor/raw/btxrd-v1/) | 原始 ZIP、官方元数据、大小／MD5／SHA256 校验 |
-| 全量源语料 | [prepared/btxrd-v1](../../../../datasets/bone_tumor/prepared/btxrd-v1/) | 3,746 行原标签与原图；3,744 行符合当前结构契约，2 行格式隔离 |
-| 首轮问答包 | [bone-tumor-pilot-v2](../../../../datasets/bone_tumor/releases/bone-tumor-pilot-v2/) | train=5，validation=0，test=0；partial，缺口 5 |
-| 验收回执 | [validation.json](../../../../datasets/bone_tumor/releases/bone-tumor-pilot-v2.validation.json) | 绑定数据包 manifest 摘要，区分交付、质量、预处理与训练收益 |
+| BTXRD 原始发布 | raw/btxrd-v1 `../datasets/bone_tumor/raw/btxrd-v1/` | 原始 ZIP、官方元数据、大小／MD5／SHA256 校验 |
+| 全量源语料 | prepared/btxrd-v1 `../datasets/bone_tumor/prepared/btxrd-v1/` | 3,746 行原标签与原图；3,744 行符合当前结构契约，2 行格式隔离 |
+| 首轮问答包 | bone-tumor-pilot-v2 `../datasets/bone_tumor/releases/bone-tumor-pilot-v2/` | train=5，validation=0，test=0；partial，缺口 5 |
+| 验收回执 | validation.json `../datasets/bone_tumor/releases/bone-tumor-pilot-v2.validation.json` | 绑定数据包 manifest 摘要，区分交付、质量、预处理与训练收益 |
 
 原始语料标签由发布者提供，类别为无肿瘤对照 1,879、良性 1,525、恶性 342。全量逐图解码发现 IMG001373.jpeg 实际为 BMP、IMG001560.jpeg 实际为 MPO，均保留原字节并隔离；不是凭扩展名接受。结构合格行分别为 1,879／1,524／341。1,867 份原始区域注释保留，其中 1,865 份通过当前图像配对检查；没有宣称验证几何标注医学准确性。
 
-全部 3,746 行另做源字段审计：[audit.json](../../../runs/bone-tumor-label-audit-v1/audit.json)。82 行触发规则提示，其中 21 行为上下肢字段矛盾、61 行为骨盆／下肢边界。后者可能涉及视野或字段定义，不能全部称为医学错标。未改写任何原始标签。最终接受样本没有命中该审计的标记集合。
+全部 3,746 行另做源字段审计：audit.json `runs/bone-tumor-label-audit-v1/audit.json`。82 行触发规则提示，其中 21 行为上下肢字段矛盾、61 行为骨盆／下肢边界。后者可能涉及视野或字段定义，不能全部称为医学错标。未改写任何原始标签。最终接受样本没有命中该审计的标记集合。
 
 BTXRD 未提供可靠患者／病灶 ID；同一病灶可能存在不同投照。所有 BTXRD 记录保守共用数据集来源组，本轮只交付 train。PMC 按文章分组，不称患者级独立隔离。原始语料的 split 保持空值；未把基准材料用于训练。
 
@@ -54,9 +54,9 @@ v2 为每条合格样本平均 7 次调用、164,365.6 tokens；含探索轮共 
 
 完整回归 **289 项通过**。旧版真实问答包继续通过只读复验。当前包摘要、图像、分组、原始标签及逐样本双路判断复验通过；完成后恢复执行时禁止初始化模型和采集器，依然成功返回，调用账本及决策文件摘要不变。
 
-[框架报告](../../../runs/bone-tumor-validation-v1/frameworks/report.json)：本地 MedGemma 1.5 4B processor，TRL 1.16.0／Transformers 5.20.2 与 LLaMA-Factory 0.9.5／Transformers 5.6.0。全部 5 条真实训练行完成 loader／processor／collator，答案边界、prompt／图像／padding 屏蔽通过；另用明确标为 synthetic 的材料验证多图顺序及截断拦截。没有加载模型权重或启动训练。
+框架报告 `runs/bone-tumor-validation-v1/frameworks/report.json`：本地 MedGemma 1.5 4B processor，TRL 1.16.0／Transformers 5.20.2 与 LLaMA-Factory 0.9.5／Transformers 5.6.0。全部 5 条真实训练行完成 loader／processor／collator，答案边界、prompt／图像／padding 屏蔽通过；另用明确标为 synthetic 的材料验证多图顺序及截断拦截。没有加载模型权重或启动训练。
 
-共享发布核验原始包、源语料与问答包的逐文件摘要，保留旧 runs 路径别名。[发布回执](../../../../datasets/.publication/bone-tumor-20261101/) 及 [验收汇总](../../../runs/bone-tumor-validation-v1/acceptance.json) 可复核。冻结数据包的 `framework_preprocessing=not_run` 表示导出当时状态；后续实际验收由绑定该包 manifest 的 companion validation.json 记录，不就地改写冻结包。
+共享发布核验原始包、源语料与问答包的逐文件摘要，保留旧 runs 路径别名。发布回执 `../datasets/.publication/bone-tumor-20261101/` 及 验收汇总 `runs/bone-tumor-validation-v1/acceptance.json` 可复核。冻结数据包的 `framework_preprocessing=not_run` 表示导出当时状态；后续实际验收由绑定该包 manifest 的 companion validation.json 记录，不就地改写冻结包。
 
 ## 下一轮应优先解决
 

@@ -18,7 +18,7 @@
 | 跨模态试点 `bone-case-quality-v1` | 1 条 XR＋MRI 问答、2 张训练图，目标 10，`partial` | 同来源病例的逐图观察；不能据此宣称已验证联合诊断能力或同次检查。 |
 | 辅助集 `bone-tumor-source-labels-v1` | 100 条、100 张图：成像区域 34、投照方向 33、来源三分类 33 | 由 BTXRD 原字段确定性转换；不是 100 个可靠独立患者，也不能补足临床主集目标。 |
 
-历史 pilot、topics、claims 等包仍按各自规则冻结保存，可能共享来源，不能将其条数累计为独立临床样本。完整资产清单见[共享骨肿瘤数据说明](../../../../datasets/bone_tumor/README.md)。
+历史 pilot、topics、claims 等包仍按各自规则冻结保存，可能共享来源，不能将其条数累计为独立临床样本。完整资产清单见共享骨肿瘤数据说明 `../datasets/bone_tumor/README.md`。
 
 后续定位实践复用了既有来源审计与交付架构，补充区域几何契约和坐标同步验收，没有重复采购图注不足的问答生成。首批 10 条之后，已建立[定位质量基线](../evaluation/BONE_LOCALIZATION_BASELINE.md)，并完成[100 条扩量验收](../recipes/BONE_LOCALIZATION_SCALE100.md)。全来源 1,485 张只列定位候选；当前累计交付 100 条，相对全部旧训练图并集净增 84 张不同图像。2,006 项工程回归通过，100 条全部通过两框架预处理，本批构建零模型调用／新下载。外部来源的 3 例 Codex 校准单列为 3 次调用、82,177 reported tokens：有效框 2、弃答 1、IoU≥0.5 为 1/3，未把预测回填为标签；8 例保留材料未调用模型。BTXRD 身份审计没有找到可靠患者／检查映射，仍全部同组且仅 train，不能将扩量等同患者独立验证或完整诊断数据就绪。
 
@@ -26,11 +26,11 @@
 
 前一阶段的[阴性监督与患者分组审计](../sources/BONE_NEGATIVE_SUPERVISION_READINESS.md)找到 1,855 条来源正常类候选，并将无目标／弃答／未知参考分开计分；当时尚未进入新训练契约，不能加到上述 100 条定位样本中。GRAZ 的原冻结 12 患者涉及 39 张全 CSV 图像，已整体排除；新 17 图／10 位来源患者仍仅是未下载、未复验标注的候选。该审计阶段模型调用／影像下载／新增 SFT 均为 0，完整工程回归 2,145 项通过；患者级独立阴性评估仍有缺口。
 
-后续已完成[存在性与条件定位混合试产](../recipes/BONE_SOURCE_DETECTION_PILOT.md)：独立 schema 7 从上述候选取 10 张来源正常图，配合原 10 张阳性定位图，形成 20 条新任务行。全部 20 条通过 TRL 和 LLaMA-Factory 的真实预处理，完整工程回归 2,256 项通过；本批数据生产模型调用、影像下载和训练启动均为 0。正常图实际字节／像素及阳性原几何均重新核验，未生成没有可靠参考的弃答标签。新包入口为[共享 bone-detection-v1](../../../../datasets/bone_tumor/releases/bone-detection-v1)，恢复与发布回执见新报告。
+后续已完成[存在性与条件定位混合试产](../recipes/BONE_SOURCE_DETECTION_PILOT.md)：独立 schema 7 从上述候选取 10 张来源正常图，配合原 10 张阳性定位图，形成 20 条新任务行。全部 20 条通过 TRL 和 LLaMA-Factory 的真实预处理，完整工程回归 2,256 项通过；本批数据生产模型调用、影像下载和训练启动均为 0。正常图实际字节／像素及阳性原几何均重新核验，未生成没有可靠参考的弃答标签。新包入口为共享 bone-detection-v1 `../datasets/bone_tumor/releases/bone-detection-v1`，恢复与发布回执见新报告。
 
 混合试产的 20 图中，11 图已经出现在此前 9 个训练发布中，合并去重后净新增 9 图；不能把旧 100 条与新 20 条计作 120 张独立图像或 120 个独立病例。源正常类别只提供本任务范围的来源参考，未证明患者无肿瘤、独立医学准确率或训练收益。
 
-随后[混合任务扩量](../recipes/BONE_SOURCE_DETECTION_SCALE100.md)沿用同一冻结实现，将目标扩至 50 条定位＋50 条来源正常对照。新包为[共享 bone-detection-v2](../../../../datasets/bone_tumor/releases/bone-detection-v2)，全部 100 条经独立原始证据复核及两框架实际预处理，数据生产模型调用／影像下载／新增人工标注为 0。复用原 2,256 项已通过测试的 155 文件冻结基线，本轮没有重复开发或重跑全量回归。训练图 100 张；为便携复验携带的完整阳性母包另有 50 张未选图，只作审计，物理图共 150 张。原 v1 的 20 图及答案完整保留；阳性凭据变化产生新 ID，不声称原样本 ID 集合全部继承。与历史 10 个训练发布重叠 60 图，真正净新增 40 张训练图。患者／检查数量、临床独立正负评估及下游收益仍未建立。
+随后[混合任务扩量](../recipes/BONE_SOURCE_DETECTION_SCALE100.md)沿用同一冻结实现，将目标扩至 50 条定位＋50 条来源正常对照。新包为共享 bone-detection-v2 `../datasets/bone_tumor/releases/bone-detection-v2`，全部 100 条经独立原始证据复核及两框架实际预处理，数据生产模型调用／影像下载／新增人工标注为 0。复用原 2,256 项已通过测试的 155 文件冻结基线，本轮没有重复开发或重跑全量回归。训练图 100 张；为便携复验携带的完整阳性母包另有 50 张未选图，只作审计，物理图共 150 张。原 v1 的 20 图及答案完整保留；阳性凭据变化产生新 ID，不声称原样本 ID 集合全部继承。与历史 10 个训练发布重叠 60 图，真正净新增 40 张训练图。患者／检查数量、临床独立正负评估及下游收益仍未建立。
 
 下一阶段落地了[三状态来源参考评估](../evaluation/BONE_SOURCE_DETECTION_EVALUATION.md)，使用 GRAZ 原 12 位来源患者的固定分组，其中 3 例校准、8 例保留单对象阳性；1 例多对象校准继续隔离，不补选。新 worker 限制项目说明读取，避免其中的参考信息进入评估，并预登记统一提示、两组全部身份和预算。真实保留 8 例为 2 条定位、2 条无目标、4 条弃答；全 8 例 IoU≥0.5 为 2/8，平均 IoU 0.1962。共 11 次 Codex 调用、234,890 reported tokens；两组完成恢复均不新增调用，2,310 项完整回归通过。这是来源阳性的推理基线，不是微调后模型、独立医学真值或临床特异度验收；原保留患者已用于本方法，不能再称全流程未曝光。11 条评估参考均不进入训练，现有训练行数不变。
 
@@ -245,15 +245,15 @@ flowchart TD
 
 | 要核查的内容 | 入口 |
 | --- | --- |
-| 临床观察主集试点包 | [clinical-observations-v1 数据卡](../../../../datasets/bone_tumor/releases/bone-clinical-observations-v1/README.md) |
-| 来源存在性＋条件定位包 | [bone-detection-v3](../../../../datasets/bone_tumor/releases/bone-detection-v3)，历史 v1／v2 保持冻结 |
+| 临床观察主集试点包 | clinical-observations-v1 数据卡 `../datasets/bone_tumor/releases/bone-clinical-observations-v1/README.md` |
+| 来源存在性＋条件定位包 | bone-detection-v3 `../datasets/bone_tumor/releases/bone-detection-v3`，历史 v1／v2 保持冻结 |
 | 混合配方真实预处理、去重及恢复验收 | [混合试产报告](../recipes/BONE_SOURCE_DETECTION_PILOT.md) |
-| 绑定数据包 manifest 的验收 | [发布验收回执](../../../../datasets/bone_tumor/releases/bone-clinical-observations-v1.validation.json) |
+| 绑定数据包 manifest 的验收 | 发布验收回执 `../datasets/bone_tumor/releases/bone-clinical-observations-v1.validation.json` |
 | 最近真实运行与方法边界 | [重建报告](../recipes/BONE_ENTITY_REFINEMENT.md) |
-| 分阶段结果、用量及新旧对照 | [trial-outcomes.json](../../../runs/bone-entity-refinement-review-v1/trial-outcomes.json) |
-| 接受样本与拒绝修订审计 | [accepted-quality-independent-audit.json](../../../runs/bone-entity-refinement-review-v1/accepted-quality-independent-audit.json) |
-| 两训练框架实际预处理 | [framework-preprocessing/report.json](../../../runs/bone-entity-refinement-review-v1/framework-preprocessing/report.json) |
-| 临床重建验收汇总 | [acceptance.json](../../../runs/bone-entity-refinement-review-v1/acceptance.json) |
+| 分阶段结果、用量及新旧对照 | trial-outcomes.json `runs/bone-entity-refinement-review-v1/trial-outcomes.json` |
+| 接受样本与拒绝修订审计 | accepted-quality-independent-audit.json `runs/bone-entity-refinement-review-v1/accepted-quality-independent-audit.json` |
+| 两训练框架实际预处理 | framework-preprocessing/report.json `runs/bone-entity-refinement-review-v1/framework-preprocessing/report.json` |
+| 临床重建验收汇总 | acceptance.json `runs/bone-entity-refinement-review-v1/acceptance.json` |
 | 数据结构及新旧版本语义 | [格式契约](format_contract.md) |
 
 文件名中的 independent audit 指工程审查上下文独立，不表示不同模型或医学专家独立验证。原始标注、AI 派生内容、模型评估、软件测试和训练收益，始终是不同层面的证据。

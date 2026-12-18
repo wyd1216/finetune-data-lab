@@ -38,4 +38,4 @@
 
 这条路线目前比“直接生成千条诊断问答”有更具体的监督依据和规模线索，但尚未成为已支持的生产能力，也没有证明微调收益。
 
-完整核查及原文件定位保存在 [localization-source-feasibility.json](../../../runs/bone-figure-gate-review-v1/localization-source-feasibility.json)，共享原始数据与质量索引没有修改。
+完整核查及原文件定位保存在 localization-source-feasibility.json `runs/bone-figure-gate-review-v1/localization-source-feasibility.json`，共享原始数据与质量索引没有修改。

@@ -92,4 +92,4 @@ PMC4458002 的原图注明确描述 MRI、大体标本和组织染色的不同�
 
 后续进展：上述缺陷已在显式 `whole-figure-radiology-1` 新门禁中完成修复与验收，原运行和本文当轮结果不改写。固定来源诊断确认，单改属性语法仍不足以从该例产生当前配方支持的问答，因此没有新增推理或合格样本；见[新门禁验收](../evaluation/BONE_FIGURE_GATE_FIX.md)。
 
-运行证据：[真实结果](../../../runs/bone-clinical-trial-v2/result.json)、[独立来源审计](../../../runs/bone-clinical-continuation-review-v1/source-independent-audit.json)、[六例队列诊断](../../../runs/bone-clinical-continuation-review-v1/cohort-outcomes-audit.json)、[零调用恢复](../../../runs/bone-clinical-continuation-review-v1/completed-resume-check.json)、[旧资产与重复检查](../../../runs/bone-clinical-continuation-review-v1/integrity-and-duplicates.json)。
+运行证据：真实结果 `runs/bone-clinical-trial-v2/result.json`、独立来源审计 `runs/bone-clinical-continuation-review-v1/source-independent-audit.json`、六例队列诊断 `runs/bone-clinical-continuation-review-v1/cohort-outcomes-audit.json`、零调用恢复 `runs/bone-clinical-continuation-review-v1/completed-resume-check.json`、旧资产与重复检查 `runs/bone-clinical-continuation-review-v1/integrity-and-duplicates.json`。

@@ -47,9 +47,9 @@ token 上限在调用间检查，不是单次输出硬上限，也不是美元�
 
 实际 **7 次 Codex 调用、198,703 reported tokens**，其中队列提取 3 次／97,732 tokens。目标 3，接受 0、缺口 3；train/validation/test 均为 0。停止原因 `fixed_source_pool_exhausted` 仅指固定父包用完，不是公开资料耗尽。没有新来源下载，也未通过修改旧判断凑数。
 
-包 manifest SHA256：`a43abacf8d1be9be309848811d89fea65369a9023d499922e48a5a44275ceb1c`。原始模型输出、精确引用和淘汰记录保留在运行目录；两例独立工程复核见 [来源绑定审查](../../../runs/bone-cohort-integration-review-v1/live-cohort-audit.json)。
+包 manifest SHA256：`a43abacf8d1be9be309848811d89fea65369a9023d499922e48a5a44275ceb1c`。原始模型输出、精确引用和淘汰记录保留在运行目录；两例独立工程复核见 来源绑定审查 `runs/bone-cohort-integration-review-v1/live-cohort-audit.json`。
 
-真实完成态恢复已复验：新增模型调用 **0**，用量账本及包内 37 个文件（2,893,141 bytes）的完整清单保持不变。见 [恢复验收](../../../runs/bone-case-cohort-v1-validation/resume.json)。此空包留在项目运行区供审计，不作为新训练版本发布到共享 `releases/`。
+真实完成态恢复已复验：新增模型调用 **0**，用量账本及包内 37 个文件（2,893,141 bytes）的完整清单保持不变。见 恢复验收 `runs/bone-case-cohort-v1-validation/resume.json`。此空包留在项目运行区供审计，不作为新训练版本发布到共享 `releases/`。
 
 ## 自动分页真实结果
 
@@ -61,7 +61,7 @@ token 上限在调用间检查，不是单次输出硬上限，也不是美元�
 
 实际 **8 次 Codex 调用、230,483 reported tokens**。停止原因 `candidate_limit_reached`，当前查询尚有未检查结果。该原因不表示互联网来源耗尽，也不是模型预算已用完。两次真实运行合计 15 次调用、429,186 reported tokens；单位合格样本用量因分母为零而不计算。
 
-此包 manifest SHA256：`56931441ae7ede35436af0e694aec8a7c32f0a13c48d231bf5b72066d5ae8bda`。已完成整体流水线零新增调用恢复，包内 37 个文件、5,793,594 bytes 和用量账本不变；采集器另在持锁且禁用 HTTP/DNS 条件下完成终态恢复，原记录、问题清单、状态、回执和下载账本全部摘要一致。见 [完整验收回执](../../../runs/bone-case-paged-v1-validation/validation.json) 与 [采集恢复验收](../../../runs/bone-case-paged-v1-validation/collection-resume.json)。
+此包 manifest SHA256：`56931441ae7ede35436af0e694aec8a7c32f0a13c48d231bf5b72066d5ae8bda`。已完成整体流水线零新增调用恢复，包内 37 个文件、5,793,594 bytes 和用量账本不变；采集器另在持锁且禁用 HTTP/DNS 条件下完成终态恢复，原记录、问题清单、状态、回执和下载账本全部摘要一致。见 完整验收回执 `runs/bone-case-paged-v1-validation/validation.json` 与 采集恢复验收 `runs/bone-case-paged-v1-validation/collection-resume.json`。
 
 ## 真实运行触发的 v2 修复
 
@@ -69,7 +69,7 @@ PMC7083031 的抽取失败被原样重放并定位到实现缺陷：来源诊断
 
 新默认凭据 `source-bone-centered-cohort-2` 改按“断言 ID＋字面术语”去重，同一诊断允许多个不同术语。每条已声明的术语关系均独立验证，任一缺少定义仍不放行；未知断言、重复关系和错误来源范围仍被拒绝。提示和 schema 保持原样，规则与运行指纹更新；Pydantic 最低版本固定为当前实测的 2.14.2，以支持默认配置字段省略所需的 `exclude_if`。
 
-v1 验证分支保留原义，两份冻结包及全部 6 条旧凭据复验通过。未经修改的真实响应在 v1 下仍重现原错误；在 v2 下可完成引用验证，但因另有未解决的来源关系仍为 **uncertain**，没有升级为 eligible。该回放零新增网络／模型调用，属于诊断回放，不是 v2 的真实端到端 SFT 验收；旧失败状态及两个 0/3 结果都未改写。见 [v2 回放与历史兼容](../../../runs/bone-cohort-integration-review-v1/cohort-v2-replay.json)。
+v1 验证分支保留原义，两份冻结包及全部 6 条旧凭据复验通过。未经修改的真实响应在 v1 下仍重现原错误；在 v2 下可完成引用验证，但因另有未解决的来源关系仍为 **uncertain**，没有升级为 eligible。该回放零新增网络／模型调用，属于诊断回放，不是 v2 的真实端到端 SFT 验收；旧失败状态及两个 0/3 结果都未改写。见 v2 回放与历史兼容 `runs/bone-cohort-integration-review-v1/cohort-v2-replay.json`。
 
 两个原运行的零调用恢复测试发生在 v1 代码冻结时。规则升级后须新建运行与缓存；旧包可独立 `verify`，旧活动运行要恢复则需匹配其固定实现指纹，不静默用 v2 解释 v1 检查点。
 
@@ -77,7 +77,7 @@ v1 验证分支保留原义，两份冻结包及全部 6 条旧凭据复验通�
 
 修复后的队列模块合成关系回归 **96 项通过**；与既有病例／阶段测试合计 **227 项通过**。覆盖未知范围、标本错配、未映射冲突、非最终结论替代、背景误作病例诊断、逐图关系、原 XML／引用／凭据篡改、严格 schema、输入限额和版本兼容。这些是工程反例，不是真实医学阴性参考，不报告临床敏感度或特异度。
 
-v1 整合回归 1,072 项通过；v2 修复后的最终完整离线回归 **1,092 项通过**（86.92 秒）。包含任务、历史导出、超限隔离、并发锁、分页中断恢复、累计预算、错误分类、回执／来源身份绑定、便携导出及版本兼容。见 [最终测试日志](../../../runs/bone-cohort-integration-review-v1/final-regression.log)；桩 HTTP 和合成图像测试不充当联网或医学验证。
+v1 整合回归 1,072 项通过；v2 修复后的最终完整离线回归 **1,092 项通过**（86.92 秒）。包含任务、历史导出、超限隔离、并发锁、分页中断恢复、累计预算、错误分类、回执／来源身份绑定、便携导出及版本兼容。见 最终测试日志 `runs/bone-cohort-integration-review-v1/final-regression.log`；桩 HTTP 和合成图像测试不充当联网或医学验证。
 
 本轮真实包训练集为空，因此 **没有启动 TRL／LLaMA-Factory worker，训练预处理未通过验收**。外部结果保存在 `runs/bone-case-cohort-v1-validation/frameworks/report.json`；不能继承父包通过结论。后续非空包使用以下已只读核实的环境及现有 MedGemma 1.5 4B IT processor 快照 `91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b`，按实际非空 train 数设置 `--max-samples`：
 
@@ -90,7 +90,7 @@ v1 整合回归 1,072 项通过；v2 修复后的最终完整离线回归 **1,09
 
 当前框架检查只执行 train split。validation/test 如非空，须单列为未完成实际预处理；包级审计不能代替其 batch 验收。空 train 或任一路失败均不能写作训练预处理通过。通过后应记录真实样本数、图片数、监督 token、两路版本及绑定的新 manifest 摘要，不复用父包历史统计。
 
-执行细节见 [框架验收计划](../../../runs/bone-cohort-integration-review-v1/framework-plan.md) 与 [通用框架说明](FRAMEWORK_VALIDATION.md)。最终框架报告放在数据包外，发布不改写已冻结包的历史报告。
+执行细节见 框架验收计划 `runs/bone-cohort-integration-review-v1/framework-plan.md` 与 [通用框架说明](FRAMEWORK_VALIDATION.md)。最终框架报告放在数据包外，发布不改写已冻结包的历史报告。
 
 ## 解释边界
 

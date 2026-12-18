@@ -15,7 +15,7 @@
 
 首个任务是胸片视觉问答，近期默认通过本机 **Codex Agent / `codex exec`** 完成规划、合成和评估，复用已有登录，不需要 API key。OpenAI 兼容 API、NVIDIA Data Designer、Data-Juicer 保留为可选适配。任务配方和工具选择均可根据实测结果演进；生产过程中不要求人工逐例标注。
 
-骨病灶病例诊断最新[续批交付](../recipes/BONE_DIAGNOSIS_EXPANSION.md)为 **24来源病例组／45行**（训练37、验证6、测试2），本轮净新增18病例组。已通过全量真实双框架预处理；主集规模仍为partial，患者数未知，未启动训练。共享包为[bone-case-diagnosis-v2](../../../../datasets/bone_tumor/releases/bone-case-diagnosis-v2/)，包含旧v1，不能叠加计数。
+骨病灶病例诊断最新[续批交付](../recipes/BONE_DIAGNOSIS_EXPANSION.md)为 **24来源病例组／45行**（训练37、验证6、测试2），本轮净新增18病例组。已通过全量真实双框架预处理；主集规模仍为partial，患者数未知，未启动训练。共享包为bone-case-diagnosis-v2 `../datasets/bone_tumor/releases/bone-case-diagnosis-v2/`，包含旧v1，不能叠加计数。
 
 非商业研究包 v3 累计 74 个来源病例组、145 条样本。训练 103 条、验证 22 条、测试 20 条。本轮新增 24 条训练样本，距千条目标还差 897 条。全部样本通过双框架预处理。 [扩充报告](../recipes/BONE_DIAGNOSIS_RESEARCH.md)
 
@@ -28,7 +28,7 @@
 需要 Python 3.11、uv 和已登录的 Codex CLI（本机验收版本 0.166.0）。
 
 ```bash
-cd /data/workdir/collection/wyd/LLM/Model_tuning/finetune-data-lab
+# 从 finetune-data-lab 仓库根目录执行
 uv sync --locked
 uv run --locked finetune-data doctor --config configs/default.yaml
 uv run --locked pytest -q
@@ -122,7 +122,7 @@ uv run --locked finetune-data verify runs/my-localization/dataset
 
 坐标是连续图像边界按 0–1000 量化的 `[xmin,ymin,xmax,ymax]`，最小边 floor、最大边 ceil。导出包保留原始 JSON、原表、来源摘要、全来源质量决策及逐例审计。真实训练预处理须使用已验收的整图变换 profile，不能任意裁剪、旋转或开启 pan-and-scan 后继续沿用原答案。工程检查、医学准确率和训练收益分别验收，见[定位构建报告](../recipes/BONE_LOCALIZATION_BUILD.md)及[格式契约](format_contract.md)。
 
-当前 [bone-localization-v2](../../../../datasets/bone_tumor/releases/bone-localization-v2/) 已交付 **100 条／100 图、train-only**，包含首版原 10 条，总量不是 110。全部通过 TRL 和 LLaMA-Factory 的真实 MedGemma 整图预处理；2,006 项工程回归通过，本批构建模型调用／新下载均为 0。全来源严格候选仍为 1,485 张；100 条相对全部旧骨肿瘤发布净增 84 张不同训练图，与旧辅助集重叠 7 图。患者／检查／独立病灶数未知，尚无独立医学验证、阴性定位监督或训练收益证明。当前整图 profile 的有效 `image_max_pixels=11019470`，不能套用旧 10 条的面积上限。详见[100 条扩量报告](../recipes/BONE_LOCALIZATION_SCALE100.md)和[外部验收回执](../../../../datasets/bone_tumor/releases/bone-localization-v2.validation.json)。历史 [v1](../../../../datasets/bone_tumor/releases/bone-localization-v1/) 及其验收保持冻结。
+当前 bone-localization-v2 `../datasets/bone_tumor/releases/bone-localization-v2/` 已交付 **100 条／100 图、train-only**，包含首版原 10 条，总量不是 110。全部通过 TRL 和 LLaMA-Factory 的真实 MedGemma 整图预处理；2,006 项工程回归通过，本批构建模型调用／新下载均为 0。全来源严格候选仍为 1,485 张；100 条相对全部旧骨肿瘤发布净增 84 张不同训练图，与旧辅助集重叠 7 图。患者／检查／独立病灶数未知，尚无独立医学验证、阴性定位监督或训练收益证明。当前整图 profile 的有效 `image_max_pixels=11019470`，不能套用旧 10 条的面积上限。详见[100 条扩量报告](../recipes/BONE_LOCALIZATION_SCALE100.md)和外部验收回执 `../datasets/bone_tumor/releases/bone-localization-v2.validation.json`。历史 v1 `../datasets/bone_tumor/releases/bone-localization-v1/` 及其验收保持冻结。
 
 可用 `score-localization` 评估每个样本的一条预测：输入 JSONL 含 `id`、`status=prediction` 和严格 JSON 数组形式的 `answer`；显式弃答使用 `status=abstain`，执行失败使用 `status=error`。缺失、无效及弃答分别计数，全部参考分母固定；参考回放不是模型准确率。
 
@@ -160,11 +160,11 @@ uv run --locked finetune-data score-detection-package \
 
 上述命令需要已完成的原来源、质量索引、正常类审计和阳性母包；同参数追加 `--resume` 可复验恢复。评分输入每行是 `id` 与字符串 `answer`，执行失败使用 `state=error`。旧裸坐标数组不符合此任务协议。
 
-新发布 [bone-detection-v3](../../../../datasets/bone_tumor/releases/bone-detection-v3/) 为 **1,000 条／1,000 张训练 XR，500 条定位＋500 条来源 normal 对照**；全部通过两框架各 16 批真实预处理，2,332 项完整回归通过。与此前训练发布并集重叠 189 图、净新增 811 图，不能与旧版本相加为独立病例。数据生产新增模型调用／影像下载为 0，全部 train，患者／检查未知；医学可靠性、临床诊断主集与训练收益仍未验收。详见[千条扩量及实践报告](../recipes/BONE_SOURCE_DETECTION_SCALE1000.md)和[版本回执](../../../../datasets/bone_tumor/releases/bone-detection-v3.validation.json)。
+新发布 bone-detection-v3 `../datasets/bone_tumor/releases/bone-detection-v3/` 为 **1,000 条／1,000 张训练 XR，500 条定位＋500 条来源 normal 对照**；全部通过两框架各 16 批真实预处理，2,332 项完整回归通过。与此前训练发布并集重叠 189 图、净新增 811 图，不能与旧版本相加为独立病例。数据生产新增模型调用／影像下载为 0，全部 train，患者／检查未知；医学可靠性、临床诊断主集与训练收益仍未验收。详见[千条扩量及实践报告](../recipes/BONE_SOURCE_DETECTION_SCALE1000.md)和版本回执 `../datasets/bone_tumor/releases/bone-detection-v3.validation.json`。
 
-此前 [bone-detection-v2](../../../../datasets/bone_tumor/releases/bone-detection-v2/) 为 **100 条／100 张训练图，50 条阳性定位＋50 条来源正常对照**，全部通过 TRL 和 LLaMA-Factory 的真实 MedGemma 整图预处理。旧 v1 的 20 张训练图及目标内容全部保留，与所有历史训练发布重叠 60 图，净新增 40 图；不能累计成 120 个独立病例。完整阳性母包另附 50 张未用于本任务训练的审计图，物理 JPEG 共 150 张。全部仍为 train，可靠患者／检查数未知，不能随机拆图宣称患者独立。数据构建新增模型调用／影像下载为 0，沿用 155 个文件不变的 2,256 项通过测试基线，本轮没有改动运行代码或重新执行全量测试。独立医学可靠性和训练收益仍未验收，没有启动训练。详见[100 条混合扩量报告](../recipes/BONE_SOURCE_DETECTION_SCALE100.md)和[版本验收回执](../../../../datasets/bone_tumor/releases/bone-detection-v2.validation.json)。
+此前 bone-detection-v2 `../datasets/bone_tumor/releases/bone-detection-v2/` 为 **100 条／100 张训练图，50 条阳性定位＋50 条来源正常对照**，全部通过 TRL 和 LLaMA-Factory 的真实 MedGemma 整图预处理。旧 v1 的 20 张训练图及目标内容全部保留，与所有历史训练发布重叠 60 图，净新增 40 图；不能累计成 120 个独立病例。完整阳性母包另附 50 张未用于本任务训练的审计图，物理 JPEG 共 150 张。全部仍为 train，可靠患者／检查数未知，不能随机拆图宣称患者独立。数据构建新增模型调用／影像下载为 0，沿用 155 个文件不变的 2,256 项通过测试基线，本轮没有改动运行代码或重新执行全量测试。独立医学可靠性和训练收益仍未验收，没有启动训练。详见[100 条混合扩量报告](../recipes/BONE_SOURCE_DETECTION_SCALE100.md)和版本验收回执 `../datasets/bone_tumor/releases/bone-detection-v2.validation.json`。
 
-历史 [bone-detection-v1](../../../../datasets/bone_tumor/releases/bone-detection-v1/) 的 20 条混合试产及原验收保持不变，见[首批报告](../recipes/BONE_SOURCE_DETECTION_PILOT.md)。v2 阳性记录因母包凭据变化产生新 ID，原图／答案继承与样本 ID 继承分别统计；不能把任务行 ID 当患者身份。
+历史 bone-detection-v1 `../datasets/bone_tumor/releases/bone-detection-v1/` 的 20 条混合试产及原验收保持不变，见[首批报告](../recipes/BONE_SOURCE_DETECTION_PILOT.md)。v2 阳性记录因母包凭据变化产生新 ID，原图／答案继承与样本 ID 继承分别统计；不能把任务行 ID 当患者身份。
 
 新增 `benchmark evaluate-detection` 用冻结 GRAZ 来源患者检验三状态存在性与条件定位。它复验原 12 位患者及 4／8 划分，只评估其中 3 条校准、8 条保留单对象阳性参考，不创建阴性。`answer` 字符串仅是传输层，内部仍按 schema 7 严格解析；错误、无效、缺测、弃答和无目标分别记录，不购买修正重试。新 Codex worker 禁用项目说明读取并保存构造命令凭据，避免项目说明带入参考信息；其他隐式宿主上下文及模型预训练重叠仍未完全核验。
 
@@ -234,15 +234,15 @@ AI 问答数据包包含 `images/`、`trl/`、`llamafactory/`、`dataset_info.js
 
 最新新来源续批已完成：沿用原冻结文献分组、跳过前轮全部 33 篇已考虑来源，检查另外 37 篇并采集 6 个文献病例组／11 张候选原图。**新增合格问答 0/10，partial**，6 例均在来源队列隔离，未进入问答生成、两路评估或真实框架预处理，也未发布空训练包。新增 6 次 Codex／220,724 reported tokens，120 次 HTTP／2,965,770 bytes，当时完整回归 **1,682 项通过**，完成恢复零新增调用。该轮发现的混合图前置筛选缺陷已由上面的独立新门禁修复；原运行仍按旧语义保留，不能把来源结构通过说成医学准入通过。现有合格数据量不变，详见[续批与真实验收报告](../recipes/BONE_CLINICAL_CONTINUATION.md)。
 
-最新固定来源重建采用显式队列 v5／`entity-attributes-1`、执行 v3、schema 5，已交付 [bone-clinical-observations-v1](../../../../datasets/bone_tumor/releases/bone-clinical-observations-v1/)：**目标 10、通过 1 条 CT 征象问答，partial**。复用前轮 10 个病例／24 张图，不重新规划或下载；9 次队列核查为 1 eligible／8 uncertain，另 1 例阶段排除。初稿被拒后一次自动修订通过，实际接受病例的变化来自影像方法与终诊角色区分，没有触发属性豁免，不能宣称已证明真实属性分离收益。新增 15 次 Codex／494,957 reported tokens；全部 1 条／1 图通过 TRL 和 LLaMA-Factory 真实预处理，完成恢复零新增调用，完整回归 **1,653 项通过**。仅有 train=1，未建立独立医学验证或训练收益。详见[实体与属性重建验收](../recipes/BONE_ENTITY_REFINEMENT.md)及[独立验证回执](../../../../datasets/bone_tumor/releases/bone-clinical-observations-v1.validation.json)。
+最新固定来源重建采用显式队列 v5／`entity-attributes-1`、执行 v3、schema 5，已交付 bone-clinical-observations-v1 `../datasets/bone_tumor/releases/bone-clinical-observations-v1/`：**目标 10、通过 1 条 CT 征象问答，partial**。复用前轮 10 个病例／24 张图，不重新规划或下载；9 次队列核查为 1 eligible／8 uncertain，另 1 例阶段排除。初稿被拒后一次自动修订通过，实际接受病例的变化来自影像方法与终诊角色区分，没有触发属性豁免，不能宣称已证明真实属性分离收益。新增 15 次 Codex／494,957 reported tokens；全部 1 条／1 图通过 TRL 和 LLaMA-Factory 真实预处理，完成恢复零新增调用，完整回归 **1,653 项通过**。仅有 train=1，未建立独立医学验证或训练收益。详见[实体与属性重建验收](../recipes/BONE_ENTITY_REFINEMENT.md)及独立验证回执 `../datasets/bone_tumor/releases/bone-clinical-observations-v1.validation.json`。
 
 前一轮单模态临床观察试产采用 `image-claims-2`／schema 5，自动检查 33 篇新候选文献并采集 10 个病例／24 张审计图。**目标 10 条，新增合格问答 0 条，partial**：1 例仅有术后图，9 例队列核查为 1 excluded／8 uncertain，未进入问答生成与视觉评估，也未执行真实框架预处理。10 次 Codex／342,686 reported tokens，120 次 HTTP／3,185,116 bytes；完成恢复零新增调用，完整回归 1,574 项通过。来源与图像均可追溯，旧发布未改写；没有把空训练包发布为新共享数据。试产定位了疾病实体与分级／起源属性混合表达、面板与整图关联等瓶颈，优先进行版本化验证后再扩量。运行入口、真实结果和下一步边界见[临床观察试产](../recipes/BONE_CLINICAL_TRIAL.md)。
 
 按临床主集、严格跨模态子集和 BTXRD 辅助集分层建设。新增 `audit-bone-sources` 完成 EAY131／MultiCaRe／BTXRD 元数据审计：确认 27 个 EAY 来源患者，筛出 1,052 个 MultiCaRe 关键词病例候选；均不等于已通过医学准入。五个开发来源的 v4 重新抽取为 4 例 eligible、1 例继续隔离，实际修复调用为 0，耗用 5 次 Codex／167,394 reported tokens。本阶段无新增训练样本；累计下载 306.34 MB、38 次请求，完成后恢复零新增请求／调用，完整回归 1,361 项通过。源码接入修复、计数口径及试产前缺口见 [骨肿瘤来源基线](../sources/BONE_SOURCE_BASELINE.md)。
 
-此前质量改进已发布 [bone-case-quality-v1](../../../../datasets/bone_tumor/releases/bone-case-quality-v1)：从实际自动采集的 19 个病例／70 张来源图中，修复阶段规则后重新生成并接受 **1/10 条问答、2 张 XR＋MRI 训练图、2 项答案陈述**，状态为 `partial`。活检 CT 漏筛已修复并在真实请求中验证；其余 13 例队列不确定、1 例抽取失败、4 例阶段筛后模态不足，全部隔离。未降低门槛补数。
+此前质量改进已发布 bone-case-quality-v1 `../datasets/bone_tumor/releases/bone-case-quality-v1`：从实际自动采集的 19 个病例／70 张来源图中，修复阶段规则后重新生成并接受 **1/10 条问答、2 张 XR＋MRI 训练图、2 项答案陈述**，状态为 `partial`。活检 CT 漏筛已修复并在真实请求中验证；其余 13 例队列不确定、1 例抽取失败、4 例阶段筛后模态不足，全部隔离。未降低门槛补数。
 
-全部 1 条通过 TRL 和 LLaMA-Factory 真实预处理，完成后恢复为零新增模型／网络调用；最终全量回归 **1,237 项通过**。本次修复后重建为 18 次调用、587,375 reported tokens；含试点及已停止故障运行的三次流水线合计 50 次调用、1,547,183 reported tokens，不含开发和评审代理消耗。当前产率和独立医学验证不足以支持正式辅助诊断微调；本轮未启动训练，也未证明自动修订的真实增益。详见[改进报告](../evaluation/BONE_QUALITY_IMPROVEMENT.md)和[最终验收回执](../../../../datasets/bone_tumor/releases/bone-case-quality-v1.validation.json)。
+全部 1 条通过 TRL 和 LLaMA-Factory 真实预处理，完成后恢复为零新增模型／网络调用；最终全量回归 **1,237 项通过**。本次修复后重建为 18 次调用、587,375 reported tokens；含试点及已停止故障运行的三次流水线合计 50 次调用、1,547,183 reported tokens，不含开发和评审代理消耗。当前产率和独立医学验证不足以支持正式辅助诊断微调；本轮未启动训练，也未证明自动修订的真实增益。详见[改进报告](../evaluation/BONE_QUALITY_IMPROVEMENT.md)和最终验收回执 `../datasets/bone_tumor/releases/bone-case-quality-v1.validation.json`。
 
 原始标签监督的 100 条样本仍是另一任务配方。历史发布包可能共享来源，不能与本轮问答相加为独立病例数；以下保留各轮原始结果。
 
@@ -287,7 +287,7 @@ uv run --locked finetune-data refine-collected runs/bone-quality-build-v1 \
 
 `refine-collected` 在父运行锁下验证采集终态、请求、下载账本、原图和 JATS，再使用完整原任务规格（仅可显式改目标数量）执行新质量规则及推理。它不重新规划、检索或下载，不复用旧问答、评估或模型缓存；恢复还须核对新运行缓存的来源与父记录完全一致。旧运行消耗另行累计，不能当作零成本新构建。规则、任务或配置变化使用新运行目录，原参数加 `--resume` 只恢复同一运行。
 
-历史固定来源重建已发布到共享版本 [bone-case-claims-v1](../../../../datasets/bone_tumor/releases/bone-case-claims-v1)：目标 3、通过 **2 条／4 张训练图／5 条主张**，因来源耗尽仍为 `partial`。两条分别来自 PMC7781546（XR＋CT）及 PMC8493501（XR＋MRI）；使用 10 次 Codex 调用、247,691 reported tokens，无新增来源下载。全部 2 条通过 TRL 1.16.0 与 LLaMA-Factory 0.9.5 的真实预处理，各加载 4 张图、保留 142 个答案监督 tokens，并检查监督边界与截断；没有启动训练。共享发布保持全部文件摘要一致，最终完整回归 797 项通过；[独立验收回执](../../../../datasets/bone_tumor/releases/bone-case-claims-v1.validation.json) 绑定父包、交付 manifest 与预处理结果。此结果证明本次工程交付、自动检查和预处理通过，仍不证明独立医学可靠性或训练收益。来源、逐主张判断和限制见[逐主张病例验收](../evaluation/BONE_CASE_CLAIM_VALIDATION.md)。
+历史固定来源重建已发布到共享版本 bone-case-claims-v1 `../datasets/bone_tumor/releases/bone-case-claims-v1`：目标 3、通过 **2 条／4 张训练图／5 条主张**，因来源耗尽仍为 `partial`。两条分别来自 PMC7781546（XR＋CT）及 PMC8493501（XR＋MRI）；使用 10 次 Codex 调用、247,691 reported tokens，无新增来源下载。全部 2 条通过 TRL 1.16.0 与 LLaMA-Factory 0.9.5 的真实预处理，各加载 4 张图、保留 142 个答案监督 tokens，并检查监督边界与截断；没有启动训练。共享发布保持全部文件摘要一致，最终完整回归 797 项通过；独立验收回执 `../datasets/bone_tumor/releases/bone-case-claims-v1.validation.json` 绑定父包、交付 manifest 与预处理结果。此结果证明本次工程交付、自动检查和预处理通过，仍不证明独立医学可靠性或训练收益。来源、逐主张判断和限制见[逐主张病例验收](../evaluation/BONE_CASE_CLAIM_VALIDATION.md)。
 
 已有标签可直接构建可追溯的监督数据，不必先让模型重新回答。本机已从全量质量索引构建 **100 条中文样本／100 张不同图像**：成像区域 34、投照方向 33、来源三分类 33，模型调用为 0；全部 100 条通过 TRL 和 LLaMA-Factory 真实预处理。它们保留原始参考标签，尚未通过独立医学验证。详细语义、复现步骤和结果见 [来源标签监督](../recipes/SOURCE_SUPERVISION.md)。
 
@@ -335,7 +335,7 @@ uv run --locked finetune-data run --config configs/bone-tumor-pilot.yaml \
 
 ## 共享数据资产与运行目录
 
-各项目复用的数据资产集中在上一级 `datasets/`，共享目录的管理规则见 [datasets/README.md](../../../../datasets/README.md)：
+各项目复用的数据资产集中在上一级 `datasets/`，共享目录的管理规则见 datasets/README.md `../datasets/README.md`：
 
 ```text
 ../datasets/
@@ -361,13 +361,13 @@ Git 仅包含代码、配置、规范和自造测试材料。真实图像、模�
 
 ## 新患者来源阳性参考储备
 
-已发布 [graz-patient-positive-reserve-v1](../../../../datasets/benchmarks/graz-patient-positive-reserve-v1/)：17张原图／17个来源阳性定位参考，10位来源患者，完整50张CSV图预留。68次HTTP／14,620,791响应体bytes，2,399项回归通过，完成恢复0新增HTTP／模型调用。训练仍1,000条；没有新增阴性、模型评估或临床真值。MURA当前匿名仅metadata，更匹配队列仍需申请，详见[新参考与访问缺口](../sources/BONE_PATIENT_REFERENCE_RESERVE.md)。
+已发布 graz-patient-positive-reserve-v1 `../datasets/benchmarks/graz-patient-positive-reserve-v1/`：17张原图／17个来源阳性定位参考，10位来源患者，完整50张CSV图预留。68次HTTP／14,620,791响应体bytes，2,399项回归通过，完成恢复0新增HTTP／模型调用。训练仍1,000条；没有新增阴性、模型评估或临床真值。MURA当前匿名仅metadata，更匹配队列仍需申请，详见[新参考与访问缺口](../sources/BONE_PATIENT_REFERENCE_RESERVE.md)。
 
 后续[独立阴性获取方案](../sources/BONE_NEGATIVE_REFERENCE_ACCESS.md)已完成：优先询问同一来源含明确正常与病灶框的 Rambam 队列，已准备本地申请草稿、已有标签／患者映射移交清单和约10患者组试接入标准。仍待获授权的数据入口，未发送申请、下载影像或调用模型；新增独立阴性参考为0，现有500条训练normal不等于独立评估阴性。没有为缺失数据新增导入框架或改动现有包。
 
-用户已选择[原作者申请路径](../../../runs/bone-negative-access-plan-v1/route-decision.json)，后续已补齐申请人信息并生成[可发送申请版本](../../../runs/bone-rambam-request-v1/README.md)。真实身份只保存在Git忽略的运行目录；原模板及访问证据保持冻结。申请尚未发送，数据访问尚未获准。
+用户已选择原作者申请路径 `runs/bone-negative-access-plan-v1/route-decision.json`，后续已补齐申请人信息并生成可发送申请版本 `runs/bone-rambam-request-v1/README.md`。真实身份只保存在Git忽略的运行目录；原模板及访问证据保持冻结。申请尚未发送，数据访问尚未获准。
 
-用户随后已明确授权发送。最新[发送准备与状态](../../../runs/bone-rambam-send-v1/README.md)保留该授权：申请优先询问现成文档／匿名索引及已有小包，邮件格式已验证；Gmail连接／工具调用失败，当前待可用邮箱或本地SMTP配置。尚未调用发送函数，不重置或重复请求已给出的发送授权。
+用户随后已明确授权发送。最新发送准备与状态 `runs/bone-rambam-send-v1/README.md`保留该授权：申请优先询问现成文档／匿名索引及已有小包，邮件格式已验证；Gmail连接／工具调用失败，当前待可用邮箱或本地SMTP配置。尚未调用发送函数，不重置或重复请求已给出的发送授权。
 
 公开来源可并行推进，详见[替代数据集选择](../sources/BONE_OPEN_SOURCE_ALTERNATIVES.md)。本轮实际取得Spine-Mets的临床表、序列digest及下载manifest：55位来源患者精确对应55CT＋55SEG，9条明确“No lesions observed”，可作为独立CT任务的来源候选，尚未下载或验证影像，不能当患者无癌或补作XR阴性。建议下一步小规模接入该CT路线；ULS23骨病灶分割、骨肉瘤病理分别列为其他任务候选。原BTXRD训练仍1,000条，Rambam不再作为公开数据推进的必要前置。
 
@@ -385,7 +385,7 @@ Git 仅包含代码、配置、规范和自造测试材料。真实图像、模�
 
 进一步完成[ULS目标选择条件修复](BONE_ULS_TARGET_CONTRACT.md)：来源方法及原mask显示，原三维目标选择不能直接移植为旧最大面积二维层的中心假设。本轮保留旧包，固定k=64并在统一问题中显式提供经原mask核验的目标点`[502,502]`，另构建9条条件定位工程候选，1例原缺标注继续隔离；两框架各9条、4／4／1三批、171答案tokens与目标点几何均通过，完整3,061项回归通过。新PNG独立执行v8排除；同9个来源组不计新患者或新合格训练行。该任务需要预定位VOI及目标点，中心层最小目标仅16像素，视觉可回答性尚未验证；不能替代无提示全CT检出或诊断主集。本轮0新增模型调用，暂缓原拟提示收紧对照，旧评估及1,000条XR不变。
 
-条件定位候选已独立审计、断网只读复验并发布为共享只读版本：[数据卡](../../../../datasets/bone_tumor/candidates/uls-ct-seeded-localization-v1.card.md)。共享catalog新增1项，原43项不变；发布不改变候选训练资格。
+条件定位候选已独立审计、断网只读复验并发布为共享只读版本：数据卡 `../datasets/bone_tumor/candidates/uls-ct-seeded-localization-v1.card.md`。共享catalog新增1项，原43项不变；发布不改变候选训练资格。
 
 后续[显式点任务的视觉开发评估](../evaluation/BONE_ULS_SEEDED_QUALITY.md)已真实完成：独立版本入口、32项专项及完整3,093项回归（94.43秒）通过；用户对冻结9张新PNG／278,207 bytes与Codex目的地明确授权后，实际9次调用／186,864 reported tokens，零重试。2条输出有效框、7条弃答，无非法框、执行错误或缺测；全9来源参考mean IoU为0.1731，有效2框条件均值0.7791。模型对6张显示自评不足，但两有效框反而来自高裁剪图，不能据此证明裁剪原因、视觉真值或训练合格。独立缓存／账本／事件／指标复核与硬阻断下的真实完成态恢复均通过，恢复新增调用0；原源、候选、v8、catalog和1,000条XR不变。暂缓扩量，新增正式训练行0。首次审批拒绝和0调用离线验收保留为历史记录，不作为当前阻断。
 

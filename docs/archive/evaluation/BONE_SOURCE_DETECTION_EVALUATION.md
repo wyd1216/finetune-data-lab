@@ -14,7 +14,7 @@ GRAZ 的 bonelesion 是本次来源定义的儿童腕部目标，普通骨折本
 
 ## 冻结材料与角色
 
-父参考为[便携 GRAZ 定位包](../../../../datasets/benchmarks/graz-localization-reference-v1/)。新只读适配器 `graz-source-detection-benchmark-1` 调用旧完整复验路径，重新核对原始 archive／CSV／对象、PNG16 和显示图，不新生成图像或修改原标注。
+父参考为便携 GRAZ 定位包 `../datasets/benchmarks/graz-localization-reference-v1/`。新只读适配器 `graz-source-detection-benchmark-1` 调用旧完整复验路径，重新核对原始 archive／CSV／对象、PNG16 和显示图，不新生成图像或修改原标注。
 
 | 角色 | 原固定患者／参考行 | 本任务可评估参考 | 处理原则 |
 | --- | --- | --- | --- |
@@ -99,7 +99,7 @@ invalid、empty、error、missing 和 abstain 分开：格式无效、空答案�
 
 ## 实际结果与验收状态
 
-预登记协议见[本轮 protocol.json](../../../runs/bone-detection-evaluation-review-v1/protocol.json)，SHA256 为 `7d4c99684926cd2428d149bddd6424dc221e1e1818d7881892595e0487a2f269`。两组均已 `complete/live`，使用配置的真实后端；调用结果与真实缓存、usage ledger 及执行事件绑定。holdout 沿用固定提示、代码和原始材料完成，没有根据校准结果做选择。以下指标在两组完成后统一汇总。
+预登记协议见本轮 protocol.json `runs/bone-detection-evaluation-review-v1/protocol.json`，SHA256 为 `7d4c99684926cd2428d149bddd6424dc221e1e1818d7881892595e0487a2f269`。两组均已 `complete/live`，使用配置的真实后端；调用结果与真实缓存、usage ledger 及执行事件绑定。holdout 沿用固定提示、代码和原始材料完成，没有根据校准结果做选择。以下指标在两组完成后统一汇总。
 
 本轮完整工程回归为 **2,310 passed，68.33 秒**，161 个实现／测试文件已冻结；23 个既有冻结输入对照未变。该工程结果验证实现与反例，不代表模型医学准确率。校准的 3 条命令证据均记录 `--strict-config`、`project_doc_max_bytes=0` 和忽略用户配置。
 
@@ -118,18 +118,18 @@ invalid、empty、error、missing 和 abstain 分开：格式无效、空答案�
 | 调用数／reported tokens／模型请求时延 | 3／64,086／32.34 秒 | 8／170,804／256.41 秒 |
 | 完成恢复与真实后端缓存绑定 | 已通过；17 个文件 SHA256／大小／mtime 不变，新增调用／tokens 为 0 | 已通过；27 个文件 SHA256／大小／mtime 不变，新增调用／tokens 为 0 |
 
-完整结果见[统一视觉基线摘要](../../../runs/bone-detection-evaluation-review-v1/live-summary.json)、[校准摘要](../../../runs/bone-detection-evaluation-review-v1/calibration-summary.json)和[保留材料摘要](../../../runs/bone-detection-evaluation-review-v1/holdout-summary.json)。两组各有 2 次 no_target；这是相对来源阳性参考的漏检，不是独立确诊的医学结论。保留材料的 4 次弃答不计正确阴性，也没有“应当弃答”真值可供验证。
+完整结果见统一视觉基线摘要 `runs/bone-detection-evaluation-review-v1/live-summary.json`、校准摘要 `runs/bone-detection-evaluation-review-v1/calibration-summary.json`和保留材料摘要 `runs/bone-detection-evaluation-review-v1/holdout-summary.json`。两组各有 2 次 no_target；这是相对来源阳性参考的漏检，不是独立确诊的医学结论。保留材料的 4 次弃答不计正确阴性，也没有“应当弃答”真值可供验证。
 
 只看 2 个有效保留框，条件平均 IoU 约 0.7848；但模型仅为 8 个来源阳性参考中的 2 个输出框，全 8 例分母的平均 IoU 为 0.1962，判定覆盖率也只有 50%。条件指标不能掩盖其余 no_target 和 abstain。阈值只是原参考框的几何描述，不是临床合格线。
 
 总计 **11 次调用、234,890 reported tokens**，其中 input 233,810、output 1,080；模型请求合计时延 **288.746992 秒**，不等于完整流水线墙钟时间。两组均为 `codex-cli 0.166.0`，模型身份记录为 `Codex default (unresolved)`；未解析到底层固定模型版本，不能声称模型版本固定或两组用了不同／独立模型。美元费用为 null，不推算单位生产成本，也不把它解释为零成本。
 
-校准恢复没有新推理调用，既有 17 个文件的字节、大小和修改时间均保持不变；[保留材料完成恢复回执](../../../runs/bone-detection-evaluation-review-v1/holdout-resume-verification.json)也确认全部 27 个文件 SHA256、大小和 mtime 不变，进程退出 0，新增调用／tokens 为 0。23 个既有冻结输入和 161 个实现／测试文件对照未变。
+校准恢复没有新推理调用，既有 17 个文件的字节、大小和修改时间均保持不变；保留材料完成恢复回执 `runs/bone-detection-evaluation-review-v1/holdout-resume-verification.json`也确认全部 27 个文件 SHA256、大小和 mtime 不变，进程退出 0，新增调用／tokens 为 0。23 个既有冻结输入和 161 个实现／测试文件对照未变。
 
-[独立真实运行复核](../../../runs/bone-detection-evaluation-review-v1/independent-live-review.json)的阻断项为 `[]`。对应[独立审计脚本](../../../runs/bone-detection-evaluation-review-v1/independent_live_audit.py)只用标准库，不导入本轮评分器或执行器；从原 polygon 自行重推参考框、从原始 answer 自行解析并计算 IoU，另核对全部 11 次真实缓存、账本、事件和命令标记。该复核支持工程与来源相对指标的正确性，不是对原始医学标签的独立确认。
+独立真实运行复核 `runs/bone-detection-evaluation-review-v1/independent-live-review.json`的阻断项为 `[]`。对应独立审计脚本 `runs/bone-detection-evaluation-review-v1/independent_live_audit.py`只用标准库，不导入本轮评分器或执行器；从原 polygon 自行重推参考框、从原始 answer 自行解析并计算 IoU，另核对全部 11 次真实缓存、账本、事件和命令标记。该复核支持工程与来源相对指标的正确性，不是对原始医学标签的独立确认。
 
-首次校准启动前自动审批未放行，未发起模型调用。补充公开来源、CC BY 4.0、原作者去标识化及既有 Codex 使用授权的证据后，同一动作经复审放行，没有绕过审批或要求用户另行授权；简要记录见[审批复核记录](../../../runs/bone-detection-evaluation-review-v1/approval-review.json)。
+首次校准启动前自动审批未放行，未发起模型调用。补充公开来源、CC BY 4.0、原作者去标识化及既有 Codex 使用授权的证据后，同一动作经复审放行，没有绕过审批或要求用户另行授权；简要记录见审批复核记录 `runs/bone-detection-evaluation-review-v1/approval-review.json`。
 
-运行协议、分 split 结果、统一摘要、独立审计和恢复证据均在同一验收目录保存，并绑定同一父清单与新实现。共享资产另外登记了[新外置评估回执](../../../../datasets/benchmarks/graz-localization-reference-v1.detection-evaluation-v1.json)，原参考包和旧方法的验收回执没有改写；索引只为两个现有 GRAZ 条目增加本方法记录及保留图像已使用标记，没有新增训练数据资产。没有阴性参考，临床特异度未测；没有训练实验，训练收益未测。工程实现通过与来源相对模型表现是不同结论，这些结果不足以支持无约束 AI 批量新标注。
+运行协议、分 split 结果、统一摘要、独立审计和恢复证据均在同一验收目录保存，并绑定同一父清单与新实现。共享资产另外登记了新外置评估回执 `../datasets/benchmarks/graz-localization-reference-v1.detection-evaluation-v1.json`，原参考包和旧方法的验收回执没有改写；索引只为两个现有 GRAZ 条目增加本方法记录及保留图像已使用标记，没有新增训练数据资产。没有阴性参考，临床特异度未测；没有训练实验，训练收益未测。工程实现通过与来源相对模型表现是不同结论，这些结果不足以支持无约束 AI 批量新标注。
 
 下一阶段优先继续复用任务匹配且可追溯的可靠来源标签，补足独立临床评估参考和患者／检查身份缺口。现有训练规模仍为 **100 行**；11 条评估参考不并入训练，没有新增训练样本、启动训练或下载新影像，也没有完成对这 100 行来源标签的医学验证。

@@ -36,15 +36,15 @@
 
 步长单位是原生数值／级，非HU。九例完整VOI、中心层与目标区域的严格窗外裁剪均为0，实际重建误差均在各自半步界内；但**全部九例都比旧步长7.843更粗**。PNG仍有端点及内部舍入饱和，零裁剪不代表完整保留每个源灰度值。九条问题、点、原mask、框和答案逐条保持不变，未按原模型输出挑选显示。
 
-实际 build → verify 在硬阻断网络、模型后端构造和子进程条件下通过，禁止操作触发记录为空。独立验收另行手解10份CT／9份mask，检查全部9张新PNG及9张旧对照PNG每个像素、全VOI参数及全部统计、点框答案、单图适配器、v8字节／RGB身份与旧资产保护，通过；没有调用产品解码器或产品重推函数充当数值真值。[执行凭据](../../../runs/uls-tail-display-v1/execution-display.json)、[独立原件审计](../../../runs/uls-tail-display-v1/independent-audit.json)、[逐例数值摘要](../../../runs/uls-tail-display-v1/local-result-summary.json)
+实际 build → verify 在硬阻断网络、模型后端构造和子进程条件下通过，禁止操作触发记录为空。独立验收另行手解10份CT／9份mask，检查全部9张新PNG及9张旧对照PNG每个像素、全VOI参数及全部统计、点框答案、单图适配器、v8字节／RGB身份与旧资产保护，通过；没有调用产品解码器或产品重推函数充当数值真值。执行凭据 `runs/uls-tail-display-v1/execution-display.json`、独立原件审计 `runs/uls-tail-display-v1/independent-audit.json`、逐例数值摘要 `runs/uls-tail-display-v1/local-result-summary.json`
 
-TRL和LLaMA-Factory已分别实际通过新包全部9行／9图，按4／4／1三批进行本地MedGemma processor的CPU预处理；各171个完整答案监督tokens，每例19个。整图张量分别为 `[4,3,896,896]`、`[4,3,896,896]`、`[1,3,896,896]`，核对实际新图像素、原点与框、图序、prompt／图像／padding mask、答案边界及无截断。两框架各通过prompt误监督、截断、图序错误、空间翻转、错误点和点不在目标mask六类反例，另含纯合成多图控制；真实输入仍为单图。两个worker的网络／模型后端／子进程阻断记录为空。未加载模型权重或训练。[真实框架报告](../../../runs/uls-tail-display-v1/framework-preprocessing/report.json)
+TRL和LLaMA-Factory已分别实际通过新包全部9行／9图，按4／4／1三批进行本地MedGemma processor的CPU预处理；各171个完整答案监督tokens，每例19个。整图张量分别为 `[4,3,896,896]`、`[4,3,896,896]`、`[1,3,896,896]`，核对实际新图像素、原点与框、图序、prompt／图像／padding mask、答案边界及无截断。两框架各通过prompt误监督、截断、图序错误、空间翻转、错误点和点不在目标mask六类反例，另含纯合成多图控制；真实输入仍为单图。两个worker的网络／模型后端／子进程阻断记录为空。未加载模型权重或训练。真实框架报告 `runs/uls-tail-display-v1/framework-preprocessing/report.json`
 
 processor、解释器、依赖版本和实际加载Python实现摘要保存在框架凭据中；这不是全部原生库ABI审计，也不证明不同框架版本下结果普遍成立。新包manifest为 `6685887ab92ff690a1ff084c30a1aae231225acffbd7baeaeda1ff6ce088d5e8`；原对照manifest仍为 `d9481235c5aa9a3e90e48ea96c414078192871733a3bac3b5afdef3442931511`。
 
-专项测试分别为显示39项／42.02秒、框架51项／7.25秒、CLI路由4项／0.26秒；完整回归 **3,218项通过，149.64秒**。实际框架CLI先执行恰好两个已固定的本地worker，完成后在硬阻断所有子进程时执行 `--verify-saved` 和原命令重入，两路均通过且新worker为0；复核不重新采购模型响应或补写损坏结果。[实际框架与恢复凭据](../../../runs/uls-tail-display-v1/execution-frameworks.json)、[完整回归日志](../../../runs/uls-tail-display-v1/full-regression.log)
+专项测试分别为显示39项／42.02秒、框架51项／7.25秒、CLI路由4项／0.26秒；完整回归 **3,218项通过，149.64秒**。实际框架CLI先执行恰好两个已固定的本地worker，完成后在硬阻断所有子进程时执行 `--verify-saved` 和原命令重入，两路均通过且新worker为0；复核不重新采购模型响应或补写损坏结果。实际框架与恢复凭据 `runs/uls-tail-display-v1/execution-frameworks.json`、完整回归日志 `runs/uls-tail-display-v1/full-regression.log`
 
-最终独立总验收通过，绑定实际构建、原件复算、两worker的逐批适配器摘要、像素与逐例token凭据、2,784个已加载Python文件摘要，以及原资产和旧实现未变的记录；未重复运行processor或调用模型。[独立总验收](../../../runs/uls-tail-display-v1/acceptance-independent.json)
+最终独立总验收通过，绑定实际构建、原件复算、两worker的逐批适配器摘要、像素与逐例token凭据、2,784个已加载Python文件摘要，以及原资产和旧实现未变的记录；未重复运行processor或调用模型。独立总验收 `runs/uls-tail-display-v1/acceptance-independent.json`
 
 本阶段完成后，应以冻结的新图和原任务开展有界视觉开发评估，逐条与旧显示结果比较，完整保留弃答及失败分母。未完成该实测前不采用新显示作生产默认，不称模型改善；若后端确切模型身份无法锁定或确认一致，差异也不能仅归因于显示。新图外发和模型调用需绑定具体负载及预算，原九图的授权和响应不自动转用。
 
@@ -68,9 +68,9 @@ uls_inputs=(
   runs/REPLAY_TAIL/candidates "${uls_inputs[@]}"
 .venv/bin/python -m finetune_data_lab.cli verify-uls-voi-tail-frameworks \
   runs/REPLAY_TAIL/candidates "${uls_inputs[@]}" \
-  --processor /data/workdir/collection/wyd/LLM/models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
-  --trl-python /data/workdir/collection/wyd/LLM/Model_tuning/hf-finetune-lab/.venv/bin/python \
-  --llamafactory-python /data/workdir/collection/wyd/LLM/Model_tuning/llm-finetune-lab/.venv/bin/python \
+  --processor ../../models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
+  --trl-python ../hf-finetune-lab/.venv/bin/python \
+  --llamafactory-python ../llm-finetune-lab/.venv/bin/python \
   --batch-size 4 --output runs/REPLAY_TAIL/framework-preprocessing
 ```
 

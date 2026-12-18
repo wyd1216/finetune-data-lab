@@ -1,0 +1,47 @@
+# 系统架构与数据契约
+
+`finetune-data` 是命令入口。开放问答由通用流水线编排，报告、检测等任务按来源和版本走专门的构建与验收逻辑。它们都要说明原始证据、目标如何得到、哪些材料可以交给模型。
+
+```{mermaid}
+flowchart TB
+    A["任务描述与配置"] --> B["CLI · 规划与契约"]
+    C["影像、报告与标注"] --> D["来源专用配方"]
+    B --> E["QA 流水线"]
+    C --> E
+    E --> F["问答包与审计记录"]
+    D --> G["报告或定位包与来源记录"]
+    F --> H["按包格式复验"]
+    G --> H
+    H --> I["可选 · 框架预处理"]
+    classDef output fill:#e3f4ec,stroke:#28715a,color:#123e34
+    class F,G output
+```
+
+## 从命令找到实现
+
+下表的模块以 `src/finetune_data_lab/` 为根。`uv run --locked finetune-data --help` 和 `uv run --locked finetune-data rrg --help` 可查看当前入口。
+
+| 环节 | 主要实现 | 可观察的决定 |
+|---|---|---|
+| 解析与规划 | `cli.py`、`models.py`、`pipeline.py` | 装载配置，检查任务约束并记录本次运行的指纹 |
+| 采集与规范化 | `sources.py`、`quality.py` | 选择许可与格式允许的来源，核对图文关系、解码及身份，记录无法使用的原因 |
+| 开放问答 | `pipeline.py`、`inference.py`、`ai.py`、`codex_backend.py` | 分配来源、生成问题与引句，分别检查文字依据和视觉可答性 |
+| 来源配方 | `chestxdet.py`、`btxrd_instances.py`、`source_detection.py` | 从来源词表、图形和明确对照得到有范围限制的监督 |
+| 交付与验收 | `export.py`、`rrg.py`、`framework_validation.py` | 按包类型验证文件与关联，按需调用外部框架执行预处理 |
+
+新配方从 `scripts/` 中相应的构建脚本或 CLI 子命令进入。不同版本的依赖和回放范围见[配方兼容性](archive/design/RECIPE_COMPATIBILITY.md)。
+
+## 如何从一条 QA 回到原件
+
+1. `TaskSpec` 固定模态、对象、语言、目标量和检索条件。规划结果写入 `task.json`。
+2. `EvidenceRecord` 绑定 `source_id`、许可、文本证据、图像路径与 SHA-256。`group_id` 和可用的患者、划分信息限制后续派生。
+3. `Generation` 提供候选问答和证据引句。`Judgment` 记录不同检查的结论。AI 生成的主题标签不能直接作医学真值。
+4. `AcceptedSample.evidence_id` 指回来源记录。固定标签配方另用 `SourceSupervision` 记录选用字段、原标签摘要与配方版本。不同任务的数据结构详见[格式契约](archive/design/format_contract.md)。
+
+## 哪些参数决定运行范围
+
+`configs/default.yaml` 选用 Codex、内置清洗器和种子 42，配置中的 `split_ratios` 为 0.8、0.1、0.1。小样本、固定划分或整组分配都可能偏离此比例。`sources` 限制可用连接器、许可、候选量和下载量。`--task` 与 `--task-file` 二选一，`--target` 等参数可显式约束任务。真实服务配置和凭据留在本地。
+
+**默认 `benchmark_manifest` 为空。** 新生产任务使用评估身份清单时显式传 `--benchmark-manifest ../datasets/benchmarks/identity-union-v8.json`，另按来源处理患者、文献和预留材料。历史运行复用原始指纹。详见[分组与隔离](isolation.qmd)。
+
+`uv sync --locked` 提供基础环境。可选依赖 `api` 与 `curation` 分别覆盖相应引擎，`ct` 添加 pydicom。三维影像、外部框架和模型检查需要各自的依赖与资产。

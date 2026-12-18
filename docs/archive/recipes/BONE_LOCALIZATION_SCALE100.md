@@ -1,6 +1,6 @@
 # 骨病灶来源参考定位：100 条扩量交付
 
-日期：2026-11-04。已发布 [bone-localization-v2](../../../../datasets/bone_tumor/releases/bone-localization-v2/)：**100 条坐标 SFT、100 张不同原始 XR，train=100，validation/test=0**。包含首版原有 10 条，当前定位数据总量为 100，而非 110。全部通过两套训练框架的实际预处理；尚未开展训练或建立独立医学标注准确率。
+日期：2026-11-04。已发布 bone-localization-v2 `../datasets/bone_tumor/releases/bone-localization-v2/`：**100 条坐标 SFT、100 张不同原始 XR，train=100，validation/test=0**。包含首版原有 10 条，当前定位数据总量为 100，而非 110。全部通过两套训练框架的实际预处理；尚未开展训练或建立独立医学标注准确率。
 
 ## 为什么扩量，以及没有改变什么
 
@@ -60,12 +60,12 @@ processor 固定快照为 `91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b`。验收使
 
 manifest SHA-256：`f11adc6e5ed1e50dda470c8c99fa92cc51dea74afdd601b30891bb76da15770f`。
 
-工程回归 **2,006 项通过**。真实框架报告、独立自动复核、来源覆盖、恢复及发布记录均绑定该 manifest，汇总于[外部验收回执](../../../../datasets/bone_tumor/releases/bone-localization-v2.validation.json)。包内 `framework_preprocessing=not_run` 是导出时的冻结状态，后续验收由旁路回执记录，未改写冻结包。
+工程回归 **2,006 项通过**。真实框架报告、独立自动复核、来源覆盖、恢复及发布记录均绑定该 manifest，汇总于外部验收回执 `../datasets/bone_tumor/releases/bone-localization-v2.validation.json`。包内 `framework_preprocessing=not_run` 是导出时的冻结状态，后续验收由旁路回执记录，未改写冻结包。
 
-- [真实框架报告](../../../runs/bone-localization-baseline-review-v1/scale100-frameworks/report.json)
-- [独立自动工程复核](../../../runs/bone-localization-baseline-review-v1/scale100-independent-review.json)
-- [完成恢复记录](../../../runs/bone-localization-baseline-review-v1/scale100-resume-verification.json)
-- [共享发布摘要](../../../runs/bone-localization-baseline-review-v1/publication.json)
+- 真实框架报告 `runs/bone-localization-baseline-review-v1/scale100-frameworks/report.json`
+- 独立自动工程复核 `runs/bone-localization-baseline-review-v1/scale100-independent-review.json`
+- 完成恢复记录 `runs/bone-localization-baseline-review-v1/scale100-resume-verification.json`
+- 共享发布摘要 `runs/bone-localization-baseline-review-v1/publication.json`
 
 在项目根目录可只读验证共享包：
 

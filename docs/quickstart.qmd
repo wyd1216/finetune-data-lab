@@ -1,0 +1,40 @@
+# 快速开始
+
+先在新检出的仓库根目录准备 Python 3.11 和 uv。首次同步需要包源或本地缓存。之后可离线运行示例。已有同名运行时，在构建和验包两行同时换成新目录。
+
+```sh
+uv sync --locked
+uv run --locked finetune-data demo --run-dir runs/my-first-demo
+uv run --locked finetune-data verify runs/my-first-demo/dataset
+uv run --locked python scripts/review_examples.py
+uv run --locked python scripts/check_review_evidence.py
+```
+
+## 读懂问答包
+
+`demo` 画一张 128×128 的白底蓝色方块图，用固定响应替代外部采集和推理。真实的分组、导出和验包代码仍会执行。打开 `runs/my-first-demo/dataset/trl/train.jsonl`，看 `prompt` 里的图像占位和问题，再看 `completion` 中的答案。
+
+> What color is the square in the synthetic image?
+>
+> The square is blue.
+
+同一问答在 `llamafactory/train.jsonl` 中使用另一种会话格式。两份训练文件合计仍只有一条独立样本。`result.json` 位于运行根目录，`model_usage.model_calls` 应为 0。验包结果如下。
+
+```json
+{
+  "valid": true,
+  "status": "complete",
+  "counts": {"train": 1, "validation": 0, "test": 0},
+  "schema_version": 2,
+  "audit_verified": true,
+  "images_loaded": 1
+}
+```
+
+`complete` 表示本次目标 1 条已达成。这里的 `audit_verified` 指审计关联经程序核验。合成数据不能评价医学问答质量。
+
+## 再看一组失败输入
+
+`review_examples.py` 使用手写的矩形与多边形。看[完整运行输出](rrg-datasets.qmd)，分别追踪成功配对、缺失轮廓和空标签。`check_review_evidence.py` 只验算仓库中的历史汇总，未提供原件时无法证明原始内容。
+
+用 `uv run --locked pytest -q -rs` 运行默认回归。部分用例需要本机回环套接字，跳过的可选依赖测试须单列。常见的真实任务入口 `run` 会按配置使用来源与模型，执行前先读[配置说明](architecture.qmd)和[预算约束](operations.qmd)。

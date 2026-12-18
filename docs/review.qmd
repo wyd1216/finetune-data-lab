@@ -1,0 +1,46 @@
+# 第三方审查与复验
+
+开始时记录 `git rev-parse HEAD`、Python 和依赖版本。将自己运行的结果与历史报告分列，标明每项检查的输入、计数单位、失败与缺失。仓库根目录的 `REVIEW.md` 提供完整命令和代码链接。
+
+## L1 · 只有 Git 和依赖
+
+按照[快速开始](quickstart.qmd)构建一条合成 QA。检查包中两种导出及审计关联，比较[合成所见](rrg-datasets.qmd)和本机脚本输出。安装依赖后无需访问模型或医疗数据。
+
+```sh
+uv run --locked pytest -q -rs \
+  tests/test_review.py tests/test_pipeline.py tests/test_quality_export.py \
+  tests/test_annotation_findings.py tests/test_btxrd_instances.py tests/test_btxrd_v3.py \
+  tests/test_source_detection.py tests/test_rrg_public_xr.py tests/test_framework_validation.py
+```
+
+| 待核查的说法 | Git 内的实现或测试 | 通过能说明什么 |
+|:---|:---|:---|
+| 交付后能恢复，篡改会被拦截 | `tests/test_pipeline.py`、`tests/test_quality_export.py` | 已覆盖的中断与篡改条件得到预期处理 |
+| 位置和所见可由标注重算 | `tests/test_btxrd_instances.py`、`tests/test_annotation_findings.py` | 几何规则能处理这些正反例 |
+| 显式对照与弃答有不同边界 | `tests/test_source_detection.py` | 协议拒绝非法训练答案 |
+| 公开开发集仅用于验证 | `tests/test_rrg_public_xr.py`、`validation/review-evidence.json` | 合成测试验证限定规则，汇总表报告了相应划分 |
+
+这些测试不衡量外部模型能力。`scripts/check_review_evidence.py` 默认只检查[历史汇总](results.qmd)的算术和范围。
+
+## L2 · 有权访问原始包和回执
+
+先按版本比较摘要，再用包对应的验证器检查内容。下例核对已登记的 XR v2。若只有包和同级回执，可省略 `--report` 与其路径。
+
+```sh
+pkg=../datasets/bone_tumor/releases/btxrd-xr-rrg-v2
+uv run --locked python scripts/check_review_evidence.py --package "$pkg" \
+  --report runs/btxrd-xr-rrg-v2/framework/report.json
+uv run --locked finetune-data rrg verify "$pkg"
+```
+
+`manifest_sha256` 绑定清单字节，清单再绑定 `summary.json`。原框架回执也记录所用包的摘要。只有历史汇总时，无法核查逐例排除是否合理。若要从原图和固定父包重新计算，查[多区域版本复现](archive/sources/BONE_RRG_ACQUISITION.md#xr-v2)。v3 还依赖 v2、固定抽样包和 v8 身份清单。缺少输入时记录缺项，避免把缺项报告成验证失败或通过。
+
+## L3 · 有框架环境或独立科研证据
+
+- **预处理**按[双框架记录](archive/evaluation/FRAMEWORK_VALIDATION.md)固定处理器、解释器、选样数和批大小。默认最多 4 条，复核全量需核对实际覆盖和尾批。摘要不同的新回执要比较对应指标。
+- **医学验证**明确参考依据、独立评审者、抽样、盲法和分歧处理。自动判断与模板一致性各自有适用范围。
+- **训练效果**需另行设计有基线的受控实验、拆分无开发曝光的评估材料，并报告不确定性。训练与模型评分由下游项目完成。
+
+## 记录审查结论
+
+引用项目时写明仓库、提交 SHA、配方版本和数据版本。逐项标记“已独立复验”“仅查阅历史记录”或“缺少材料”，注明证据位置。对[项目档案](references.qmd)中的运行保留原始分母和状态。分享审查记录时，仅包含合成输入和允许公开的汇总。

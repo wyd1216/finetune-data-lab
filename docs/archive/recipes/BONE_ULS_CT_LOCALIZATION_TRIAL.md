@@ -52,22 +52,22 @@
 .venv/bin/python -m finetune_data_lab.cli verify-uls-voi-frameworks \
   runs/NEW_ULS_TRIAL/trial \
   --source ../datasets/benchmarks/uls-bone-voi-original-probe-v1 \
-  --processor /data/workdir/collection/wyd/LLM/models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
+  --processor ../../models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
   --output runs/NEW_ULS_TRIAL/framework-preprocessing \
-  --trl-python /data/workdir/collection/wyd/LLM/Model_tuning/hf-finetune-lab/.venv/bin/python \
-  --llamafactory-python /data/workdir/collection/wyd/LLM/Model_tuning/llm-finetune-lab/.venv/bin/python
+  --trl-python ../hf-finetune-lab/.venv/bin/python \
+  --llamafactory-python ../llm-finetune-lab/.venv/bin/python
 ```
 
 所有输出要求新目录；验证重算源数据、选择、PNG、框和适配器，额外文件、篡改或实现不符均拒绝。旧来源与历史任务语义保持不变。
 
-- [共享CT病灶定位开发包](../../../../datasets/benchmarks/uls-ct-lesion-localization-trial-v1/)与[原始配对](../../../../datasets/benchmarks/uls-bone-voi-original-probe-v1/)。
-- [阶段验收](../../../runs/uls-voi-localization-trial-v1/acceptance.json)、[独立复核](../../../runs/uls-voi-localization-trial-v1/independent-audit.json)、[真实框架结果](../../../runs/uls-voi-localization-trial-v1/framework-preprocessing/report.json)。
-- [下一批元数据候选](../../../runs/uls-voi-localization-trial-v1/next-batch-candidates.json)：排除开发前缀和原官方test，每个不同来源前缀最多一个候选；候选不是已取得或已验收样本，不能称独立患者。
+- 共享CT病灶定位开发包 `../datasets/benchmarks/uls-ct-lesion-localization-trial-v1/`与原始配对 `../datasets/benchmarks/uls-bone-voi-original-probe-v1/`。
+- 阶段验收 `runs/uls-voi-localization-trial-v1/acceptance.json`、独立复核 `runs/uls-voi-localization-trial-v1/independent-audit.json`、真实框架结果 `runs/uls-voi-localization-trial-v1/framework-preprocessing/report.json`。
+- 下一批元数据候选 `runs/uls-voi-localization-trial-v1/next-batch-candidates.json`：排除开发前缀和原官方test，每个不同来源前缀最多一个候选；候选不是已取得或已验收样本，不能称独立患者。
 
 实际可见目录有566个完整成员记录；排除72个官方test、4个可见开发前缀成员及29个缺当前标签者后，剩 **461个元数据配对／128个来源前缀**。按前缀字典序、数字病灶后缀及原ID排序，已固定10个不同前缀。原目录前缀仍有18,589字节未取得，故只称“最小可见候选”；不把部分目录当来源全集。预选CT压缩payload元数据合计140,376,204字节，未包含后续标签、请求头探针或重试，也不是本轮发生的下载量或已批准采集预算。
 
 本轮新增来源HTTP／下载、数据生成／评估模型调用、人工标注和训练均为0。新增开发图与mask身份另建v8清单供后续构建显式使用；原NIfTI身份仍由父manifest绑定。当前通用PNG过滤不执行来源前缀／患者预留，也不能直接解码NIfTI，不能据图像摘要隔离声称全局患者独立。
 
-[v8身份清单](../../../../datasets/benchmarks/identity-union-v8.json)实际为189个显示身份／768个原字节身份／2篇文献身份，原v7全部身份保留。清洁图与mask使用不同来源组，分别经实际生产排除函数拦截，合成控制保留。目录39项增至41项，旧39项完整保留。共享发布首次因提前只读化staging根目录导致rename权限错误，发生在任何新共享输出提交前；失败回执保留，发布脚本改为rename后只读化，再次发布及公共复验通过，未修改产品配方、原件或历史资产。
+v8身份清单 `../datasets/benchmarks/identity-union-v8.json`实际为189个显示身份／768个原字节身份／2篇文献身份，原v7全部身份保留。清洁图与mask使用不同来源组，分别经实际生产排除函数拦截，合成控制保留。目录39项增至41项，旧39项完整保留。共享发布首次因提前只读化staging根目录导致rename权限错误，发生在任何新共享输出提交前；失败回执保留，发布脚本改为rename后只读化，再次发布及公共复验通过，未修改产品配方、原件或历史资产。
 
 下一批应以这条已通过接口验收的链路为基础，先冻结新来源组与有界采集预算，再取得新CT／原mask并逐件重验。生产配方需要执行开发前缀排除、适用用途条件和对应质量门禁；不会将本开发样例改标为训练行，或将千条XR与新增CT开发样例相加当作临床诊断主集。

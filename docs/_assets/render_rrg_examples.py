@@ -1,4 +1,4 @@
-"""Render three local, read-only RRG examples for the Quarto handbook."""
+"""Explicit private preview for authorized users. Never invoked by Quarto."""
 
 import hashlib
 import json
@@ -7,13 +7,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 DOCS = Path(__file__).resolve().parents[1]
 DATASETS = DOCS.parents[1] / "datasets"
 XR_RELEASE = DATASETS / "bone_tumor/releases/btxrd-report-scale3000-v1"
 CT_RELEASE = DATASETS / "benchmarks/bone-rrg-3d-holdout-v1"
-ASSETS = DOCS / "_assets/rrg-samples"
+RUNS = DOCS.parent / "runs"
 BTXRD = "[BTXRD 数据来源](https://doi.org/10.6084/m9.figshare.27865398.v1)"
 CANCERVERSE = "[CancerVerse 数据来源](https://huggingface.co/datasets/BodyMaps/CancerVerse)"
 
@@ -38,7 +39,7 @@ def verify_asset(release, path, expected_digest):
 
 
 def preview_markdown(path, caption, width):
-    return f'![{caption}]({path.relative_to(DOCS).as_posix()}){{width={width} fig-alt="{caption}"}}'
+    return f'![{caption}](images/{path.name}){{width={width} fig-alt="{caption}"}}'
 
 
 def sample_card(title, preview, note, report, labels):
@@ -51,7 +52,7 @@ def sample_card(title, preview, note, report, labels):
     )
 
 
-def xr_card(filename, positive):
+def xr_card(filename, positive, assets):
     source_id = f"figshare:27865398:v1:{filename}"
     report = read_sample(XR_RELEASE / "accepted.jsonl", source_id)
     labels = read_sample(XR_RELEASE / "labels.jsonl", source_id)
@@ -62,7 +63,7 @@ def xr_card(filename, positive):
         raise ValueError(f"Unexpected supervision for {source_id}")
     name = "阳性样本" if positive else "对照样本"
     origin = verify_asset(XR_RELEASE, report["image"], report["image_sha256"])
-    copied = ASSETS / ("btxrd-positive.jpeg" if positive else "btxrd-control.jpeg")
+    copied = assets / ("btxrd-positive.jpeg" if positive else "btxrd-control.jpeg")
     shutil.copyfile(origin, copied)
     projection = "侧位" if image["projections"] == ["lateral"] else ", ".join(image["projections"])
     fields = [
@@ -84,7 +85,7 @@ def xr_card(filename, positive):
     )
 
 
-def ct_card():
+def ct_card(assets):
     with (CT_RELEASE / "validation.jsonl").open(encoding="utf-8") as handle:
         for line in handle:
             report = json.loads(line)
@@ -98,12 +99,8 @@ def ct_card():
     if report["images"] != [volume["path"]] or report["modalities"] != ["CT"]:
         raise ValueError(f"Volume differs from the report input: {source_id}")
     origin = verify_asset(CT_RELEASE, volume["path"], volume["sha256"])
-    thumbnail = ASSETS / f"ct-sagittal-v1-{volume['sha256'][:12]}.png"
-    if not thumbnail.is_file():
-        python = os.environ.get("RRG_DOCS_NIFTI_PYTHON", sys.executable)
-        result = subprocess.run([python, __file__, str(origin), str(thumbnail)], check=False)
-        if result.returncode not in (0, 78):
-            result.check_returncode()
+    thumbnail = assets / "ct-sagittal.png"
+    render_sagittal(origin, thumbnail)
 
     preview = (
         preview_markdown(thumbnail, "同次 CT 检查的矢状位预览", "50%")
@@ -132,7 +129,7 @@ def render_sagittal(source, output):
         from PIL import Image
     except ImportError:
         print("Skipping CT preview: set RRG_DOCS_NIFTI_PYTHON to a Python with nibabel, NumPy and Pillow.")
-        return 78
+        return
 
     volume = nib.as_closest_canonical(nib.load(source))
     sagittal = np.asarray(volume.dataobj[volume.shape[0] // 2, :, :], dtype=np.float32)
@@ -146,22 +143,32 @@ def render_sagittal(source, output):
     temporary = Path(output).with_suffix(".tmp")
     preview.save(temporary, format="PNG")
     temporary.replace(output)
-    return 0
 
 
 def render_examples():
-    ASSETS.mkdir(parents=True, exist_ok=True)
+    # Never follow a previous output link or mix previews from different releases.
+    if RUNS.is_symlink():
+        raise ValueError("Private previews require a local runs directory")
+    RUNS.mkdir(exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix="private-rrg-preview-", dir=RUNS))
+    assets = output / "images"
+    assets.mkdir()
     cards = []
     if (XR_RELEASE / "accepted.jsonl").is_file():
-        cards.extend([xr_card("IMG000074.jpeg", True), xr_card("IMG003412.jpeg", False)])
+        cards.extend([xr_card("IMG000074.jpeg", True, assets), xr_card("IMG003412.jpeg", False, assets)])
     if (CT_RELEASE / "validation.jsonl").is_file():
-        cards.append(ct_card())
+        cards.append(ct_card(assets))
     if not cards:
         cards.append("真实样本预览从本地数据发布包生成。此构建环境缺少对应的数据包。")
-    (DOCS / "_rrg_examples.md").write_text("\n".join(cards) + "\n", encoding="utf-8")
+    preview = output / "preview.md"
+    preview.write_text("\n".join(cards) + "\n", encoding="utf-8")
+    print(f"Private preview, do not distribute: {preview}")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3:
-        sys.exit(render_sagittal(*sys.argv[1:]))
+    if sys.argv[1:] != ["--local"]:
+        sys.exit("Private preview for authorized users only. Pass --local to write a new preview under runs/.")
+    python = os.environ.pop("RRG_DOCS_NIFTI_PYTHON", None)
+    if python:
+        sys.exit(subprocess.call([python, __file__, "--local"]))
     render_examples()

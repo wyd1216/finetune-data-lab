@@ -41,7 +41,7 @@
 
 ## 最终交付（2026-11-12）
 
-已发布共享[bone-case-diagnosis-v2](../../../../datasets/bone_tumor/releases/bone-case-diagnosis-v2/)，累计 **24来源病例组、45条SFT输入记录、37张实际选用图像**。包含旧v1的全部6例，本轮净新增18例；不能将v1与v2的条数相加。可靠患者和检查数仍未知。
+已发布共享bone-case-diagnosis-v2 `../datasets/bone_tumor/releases/bone-case-diagnosis-v2/`，累计 **24来源病例组、45条SFT输入记录、37张实际选用图像**。包含旧v1的全部6例，本轮净新增18例；不能将v1与v2的条数相加。可靠患者和检查数仍未知。
 
 |划分|来源病例组|SFT行|
 |---|---:|---:|
@@ -64,11 +64,11 @@
 
 独立审计从原始XML恢复全部精确引句，遍历父链全部已采集图像（含拒绝），核对冻结分组、v8排除、原响应与逐调用记录；24例通过。完成恢复实际核对471个运行文件的摘要全部不变，新增HTTP、模型调用和预处理worker均为0。发布93文件、7,355,933 bytes，逐文件名称／大小／SHA256一致；旧v1及其6例内容不变，catalog仅追加新资产。
 
-- [整轮报告](../../../runs/bone-diagnosis-scale100-v1/campaign-report.json)
-- [来源与规模缺口](../../../runs/bone-diagnosis-scale100-v1/source-gap-report.json)
-- [原件独立审计](../../../runs/bone-diagnosis-scale100-v1/independent-audit.json)
-- [真实训练预处理](../../../runs/bone-diagnosis-scale100-v1/framework-preprocessing/report.json)
-- [共享包验收回执](../../../../datasets/bone_tumor/releases/bone-case-diagnosis-v2.validation.json)
+- 整轮报告 `runs/bone-diagnosis-scale100-v1/campaign-report.json`
+- 来源与规模缺口 `runs/bone-diagnosis-scale100-v1/source-gap-report.json`
+- 原件独立审计 `runs/bone-diagnosis-scale100-v1/independent-audit.json`
+- 真实训练预处理 `runs/bone-diagnosis-scale100-v1/framework-preprocessing/report.json`
+- 共享包验收回执 `../datasets/bone_tumor/releases/bone-case-diagnosis-v2.validation.json`
 
 ### 扩量瓶颈与下一次运行
 

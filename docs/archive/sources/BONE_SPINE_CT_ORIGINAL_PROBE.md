@@ -42,7 +42,7 @@
 
 ## 交付与下一项门槛
 
-共享资料位于 [spine-mets-original-probe-v1](../../../../datasets/benchmarks/spine-mets-original-probe-v1/)，运行和验收入口为 [acceptance.json](../../../runs/spine-mets-original-probe-v1/acceptance.json)。原始临床表、SEG 解剖标签、自动检查结果和工程显示图分别保存；两位患者全部相关内容仅供开发评估，不能重新称为未曝光最终测试集。
+共享资料位于 spine-mets-original-probe-v1 `../datasets/benchmarks/spine-mets-original-probe-v1/`，运行和验收入口为 acceptance.json `runs/spine-mets-original-probe-v1/acceptance.json`。原始临床表、SEG 解剖标签、自动检查结果和工程显示图分别保存；两位患者全部相关内容仅供开发评估，不能重新称为未曝光最终测试集。
 
 新身份并集v6包含183条显示图身份、762条原始字节身份及原有2篇整文献。实际排除探针拦截全部6张新PNG及连接组，保留纯合成对照；原生DICOM当前在PNG/JPEG生产入口解码时被拒绝，不能宣称已通过DICOM身份排除路径。通用清单合并也不执行患者预留；未来CT生产连接器仍须先执行整患者隔离。旧v5与已有发布保持原字节。
 

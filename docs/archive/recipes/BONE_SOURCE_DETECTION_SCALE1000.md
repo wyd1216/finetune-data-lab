@@ -1,6 +1,6 @@
 # 1,000 条来源参考存在性与条件定位：扩量及实践验收
 
-日期：2026-11-04。已发布 [bone-detection-v3](../../../../datasets/bone_tumor/releases/bone-detection-v3/)，包含 **1,000 条／1,000 张不同训练 XR：500 条阳性定位＋500 条来源 normal 对照**。复用 BTXRD 原始监督，数据生产新增模型调用、影像下载、人工逐例标注均为 0，没有启动训练。
+日期：2026-11-04。已发布 bone-detection-v3 `../datasets/bone_tumor/releases/bone-detection-v3/`，包含 **1,000 条／1,000 张不同训练 XR：500 条阳性定位＋500 条来源 normal 对照**。复用 BTXRD 原始监督，数据生产新增模型调用、影像下载、人工逐例标注均为 0，没有启动训练。
 
 这是明确任务下的来源参考训练候选，达到该任务的 1,000 行工程量级；不是 1,000 位患者、独立医学验证的辅助诊断主集或同病例 XR＋CT/MRI 数据。可靠患者、检查、独立病灶数仍未知，全部 BTXRD 同一保守来源组，仅 train，validation/test=0。临床征象问答主集仍保留既有 1 条试点结果，不能用本包数量补称诊断能力就绪。
 
@@ -8,7 +8,7 @@
 
 上一轮 GRAZ 保留 8 例的来源阳性定位成功率为 2/8，其余为无目标或弃答，未提供把 Codex 输出直接作为可靠批量标签的依据。本轮优先复用已有原始框与显式来源正常类别，增加可追溯训练候选，同时检验千条规模的自动筛选、交付与真实框架预处理。既有来源监督仍可能有医学偏差，几何与工程验收不替代医学确认。
 
-[来源可行性核查](../../../runs/bone-detection-scale1000-review-v1/source-feasibility.md)确认严格单框候选 1,485 图、来源正常单例候选 1,855 图。本轮先新建 500 图 schema 6 母包，实际来源类别 benign／malignant 各 250 图，再用 schema 7 派生 500 条定位答案，配合 500 条来源正常 no_target。类别只作旁路参考，不加入训练问题，也不扩写为良恶性诊断答案。50／50 比例是工程抽样，不是临床患病率。
+来源可行性核查 `runs/bone-detection-scale1000-review-v1/source-feasibility.md`确认严格单框候选 1,485 图、来源正常单例候选 1,855 图。本轮先新建 500 图 schema 6 母包，实际来源类别 benign／malignant 各 250 图，再用 schema 7 派生 500 条定位答案，配合 500 条来源正常 no_target。类别只作旁路参考，不加入训练问题，也不扩写为良恶性诊断答案。50／50 比例是工程抽样，不是临床患病率。
 
 ## 自动执行步骤、动机与验收标准
 
@@ -37,7 +37,7 @@
 | 与既有训练发布并集的交集／净新增 | 189／811 张不同训练图，原来源本地已取得，不是新下载。 |
 | 冻结评估身份 | 全来源已记录字节／像素身份交集为 0；不证明未知跨来源患者或任意裁剪互斥。 |
 
-旧 v2 的 100 张训练图全部保留（50 阳性＋50 来源正常），共同图像的答案和原框语义不变；只有 50 条正常样本 ID 相同，阳性因母包摘要变化产生新 ID。实际关系由[独立复核](../../../runs/bone-detection-scale1000-review-v1/independent-review.json)逐项保存；不能把 v2＋v3 相加成 1,100 个独立病例。所有历史版本的并集只计算真实 train 引用，不递归加入母包审计文件。
+旧 v2 的 100 张训练图全部保留（50 阳性＋50 来源正常），共同图像的答案和原框语义不变；只有 50 条正常样本 ID 相同，阳性因母包摘要变化产生新 ID。实际关系由独立复核 `runs/bone-detection-scale1000-review-v1/independent-review.json`逐项保存；不能把 v2＋v3 相加成 1,100 个独立病例。所有历史版本的并集只计算真实 train 引用，不递归加入母包审计文件。
 
 ## 两个框架的全量实测与项目改进
 
@@ -50,13 +50,13 @@
 
 本批按全部 1,000 图配置有效 `image_max_pixels=14783040`、`image_min_pixels=1`；关闭 pan-and-scan、裁剪、旋转和图像填充，整幅缩放至 896×896。旧 100 条的 11019470 不能替代本次实际 profile；改变空间变换须同步坐标并重新验收。该参数是本轮变换验收记录，不是模型准确率或通用训练推荐。
 
-新增 `verify-frameworks --batch-size B` 保留默认单批兼容，先对全部所选样本配置同一 profile，再按原适配器顺序真实加载、处理、collate 并逐项检查。批次范围、样本 ID、图像、profile、漏尾、重排、重复和失败均有阻断；[完整回归](../../../runs/bone-detection-scale1000-review-v1/pytest.log) **2,332 项通过**，只改动验收器、CLI 与对应测试，没有改变医学准入或源标签规则。[独立设计审查](../../../runs/bone-detection-scale1000-review-v1/framework-batching-design-review.md)与[真实框架报告](../../../runs/bone-detection-scale1000-review-v1/frameworks/report.json)分别保存。
+新增 `verify-frameworks --batch-size B` 保留默认单批兼容，先对全部所选样本配置同一 profile，再按原适配器顺序真实加载、处理、collate 并逐项检查。批次范围、样本 ID、图像、profile、漏尾、重排、重复和失败均有阻断；完整回归 `runs/bone-detection-scale1000-review-v1/pytest.log` **2,332 项通过**，只改动验收器、CLI 与对应测试，没有改变医学准入或源标签规则。独立设计审查 `runs/bone-detection-scale1000-review-v1/framework-batching-design-review.md`与真实框架报告 `runs/bone-detection-scale1000-review-v1/frameworks/report.json`分别保存。
 
 LLaMA-Factory 目前每批重新处理累计前缀，这是降低实现风险的最小版本，时间开销约 O(N²/B)；本轮时延已经实测，后续更大规模可改为一次预处理后分批 collate，并重新验收。每批 profile 不变，不能通过降低样本数或只测前几条宣称千条兼容。
 
 ## 恢复、发布和用量
 
-[恢复回执](../../../runs/bone-detection-scale1000-review-v1/resume-verification.json)分别记录母包和混合包的只读重验；[发布记录](../../../runs/bone-detection-scale1000-review-v1/publication.json)确认 1531 个文件、272,950,725 bytes 完整保留，运行路径以相对符号链接指向共享版本。包内导出时的 `framework_preprocessing=not_run` 保持原字节，后验成绩写入[外置验收回执](../../../../datasets/bone_tumor/releases/bone-detection-v3.validation.json)。
+恢复回执 `runs/bone-detection-scale1000-review-v1/resume-verification.json`分别记录母包和混合包的只读重验；发布记录 `runs/bone-detection-scale1000-review-v1/publication.json`确认 1531 个文件、272,950,725 bytes 完整保留，运行路径以相对符号链接指向共享版本。包内导出时的 `framework_preprocessing=not_run` 保持原字节，后验成绩写入外置验收回执 `../datasets/bone_tumor/releases/bone-detection-v3.validation.json`。
 
 本轮数据生产模型调用、reported tokens、影像下载、人工逐例标注、训练启动均为 0；代理开发与本地预处理计算开销没有换算美元，不称整个项目零成本。原 GRAZ 11 次推理的历史用量和已曝光状态保持不变，评估图与派生预测不进入本训练包。
 
@@ -82,7 +82,7 @@ LLaMA-Factory 目前每批重新处理累计前缀，这是降低实现风险的
   --max-samples 1000 --batch-size 64 --timeout 1800 --output runs/my-detection-1000-preprocessing
 ```
 
-构建使用完全相同参数加 `--resume` 可复验完成运行；框架验收输出另选目录，不覆盖已有验收证据。具体真实命令和固定处理器摘要见[运行命令](../../../runs/bone-detection-scale1000-review-v1/framework-command.json)及框架报告。
+构建使用完全相同参数加 `--resume` 可复验完成运行；框架验收输出另选目录，不覆盖已有验收证据。具体真实命令和固定处理器摘要见运行命令 `runs/bone-detection-scale1000-review-v1/framework-command.json`及框架报告。
 
 ## 当前可以开展什么，下一步优先什么
 

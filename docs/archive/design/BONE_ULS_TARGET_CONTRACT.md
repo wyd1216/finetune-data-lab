@@ -32,13 +32,13 @@ TRL 和 LLaMA-Factory 均实际通过本地 MedGemma processor 的 CPU 预处理
 
 新包manifest：`d9481235c5aa9a3e90e48ea96c414078192871733a3bac3b5afdef3442931511`；真实框架报告SHA256：`878d0407a0903c844daf150b21432e5e0d0ccbd0132a4d1b890634f7a6d00448`。独立产物审计和共享发布凭据另行保存，不以本段替代它们。
 
-独立审计已通过：另行手解原CT／mask，重算全部9张新PNG每个像素、点的往返及前景、框和正式适配器，完整核对10个决定；对原件含缺mask的10份CT重查原生体素别名与开发排除。新PNG的字节／RGB像素身份与v8比较无命中。实际框架报告、逐批中性文件名后的适配器摘要、点／框／图片关联和六项反例均一致；独立审计没有再次运行collator，也没有把原mask前置检查当新包成功。[审计记录](../../../runs/uls-voi-boundary-comparison-v1/seeded-independent-audit.json)。
+独立审计已通过：另行手解原CT／mask，重算全部9张新PNG每个像素、点的往返及前景、框和正式适配器，完整核对10个决定；对原件含缺mask的10份CT重查原生体素别名与开发排除。新PNG的字节／RGB像素身份与v8比较无命中。实际框架报告、逐批中性文件名后的适配器摘要、点／框／图片关联和六项反例均一致；独立审计没有再次运行collator，也没有把原mask前置检查当新包成功。审计记录 `runs/uls-voi-boundary-comparison-v1/seeded-independent-audit.json`。
 
-硬阻断网络、子进程及模型构造后，两次新候选重推验证和旧质量只读验证均通过，新增调用及阻断尝试0；107份源文件、27份旧候选、27份新候选、36份旧评估及34项补充文件的摘要／大小／mtime／模式保持一致。这是只读复验，不宣称执行了构建resume接口。[离线凭据](../../../runs/uls-voi-boundary-comparison-v1/seeded-offline-reverification.json)。
+硬阻断网络、子进程及模型构造后，两次新候选重推验证和旧质量只读验证均通过，新增调用及阻断尝试0；107份源文件、27份旧候选、27份新候选、36份旧评估及34项补充文件的摘要／大小／mtime／模式保持一致。这是只读复验，不宣称执行了构建resume接口。离线凭据 `runs/uls-voi-boundary-comparison-v1/seeded-offline-reverification.json`。
 
-工程候选已发布到[共享新版本](../../../../datasets/bone_tumor/candidates/uls-ct-seeded-localization-v1)，27文件、404,628 bytes，文件0444／目录0555；旧包保持冻结。[数据卡](../../../../datasets/bone_tumor/candidates/uls-ct-seeded-localization-v1.card.md)、[验收侧件](../../../../datasets/bone_tumor/candidates/uls-ct-seeded-localization-v1.validation.json)及[发布回执](../../../../datasets/bone_tumor/candidates/uls-ct-seeded-localization-v1.publication.json)位于包外，未加入精确manifest。共享catalog由43增至44，旧43个资产对象逐值不变；没有加入benchmarks或生成身份v9，资格仍为候选。
+工程候选已发布到共享新版本 `../datasets/bone_tumor/candidates/uls-ct-seeded-localization-v1`，27文件、404,628 bytes，文件0444／目录0555；旧包保持冻结。数据卡 `../datasets/bone_tumor/candidates/uls-ct-seeded-localization-v1.card.md`、验收侧件 `../datasets/bone_tumor/candidates/uls-ct-seeded-localization-v1.validation.json`及发布回执 `../datasets/bone_tumor/candidates/uls-ct-seeded-localization-v1.publication.json`位于包外，未加入精确manifest。共享catalog由43增至44，旧43个资产对象逐值不变；没有加入benchmarks或生成身份v9，资格仍为候选。
 
-发布后直接从共享目录完整重推验证通过，仍为9接受／1拒绝；原源、父候选、旧质量结果、v8和XR manifest均保持不变。[共享路径复验](../../../runs/uls-voi-boundary-comparison-v1/seeded-shared-verify.json)。
+发布后直接从共享目录完整重推验证通过，仍为9接受／1拒绝；原源、父候选、旧质量结果、v8和XR manifest均保持不变。共享路径复验 `runs/uls-voi-boundary-comparison-v1/seeded-shared-verify.json`。
 
 ## 本阶段没有执行的实验
 
@@ -76,9 +76,9 @@ uls_inputs=(
 
 .venv/bin/python -m finetune_data_lab.cli verify-uls-voi-seeded-frameworks \
   runs/REPLAY_ULS_SEEDED/candidates "${uls_inputs[@]}" \
-  --processor /data/workdir/collection/wyd/LLM/models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
-  --trl-python /data/workdir/collection/wyd/LLM/Model_tuning/hf-finetune-lab/.venv/bin/python \
-  --llamafactory-python /data/workdir/collection/wyd/LLM/Model_tuning/llm-finetune-lab/.venv/bin/python \
+  --processor ../../models/snapshots/medgemma-1.5-4b-it/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b \
+  --trl-python ../hf-finetune-lab/.venv/bin/python \
+  --llamafactory-python ../llm-finetune-lab/.venv/bin/python \
   --batch-size 4 --output runs/REPLAY_ULS_SEEDED/framework-preprocessing
 ```
 

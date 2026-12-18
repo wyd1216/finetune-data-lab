@@ -1,0 +1,189 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-12-18",
+  "review_base_commit": "5d0b4ea9e56f563a6d3bb044ec5d2481cfa32802",
+  "scope": "Aggregate historical evidence only. XR v3 overlaps v2. Patient and examination independence unknown for BTXRD. Development data excluded from training. No clinical or training benefit claims.",
+  "packages": {
+    "btxrd-xr-rrg-v2": {
+      "manifest_sha256": "78de91e444b0fd4fb0a53d71a54c75aadbdb4bf93024892a1098b1e427b76adb",
+      "summary_sha256": "27e173905f8f723b9666826a21cab11b8c1c525bdb44f316f41a24c8960a3d6d",
+      "status": "partial",
+      "seed": 42,
+      "source_manifest_sha256": "e88756124c483c48d3078afcf922ad8b20eacb64461af61a8be84d109f2e5199",
+      "splits": {
+        "test": 0,
+        "train": 3188,
+        "validation": 0
+      },
+      "candidates": 3222,
+      "accepted": 3188,
+      "excluded": {
+        "near_duplicate_review": 7,
+        "no_complete_pairing": 18,
+        "polygon_repeated_vertex": 1,
+        "unmatched_shape_counts": 8
+      },
+      "by_region_count": {
+        "0": 1511,
+        "1": 1482,
+        "2": 123,
+        "3": 36,
+        "4": 23,
+        "5": 6,
+        "6": 2,
+        "7": 2,
+        "8": 1,
+        "9": 2
+      },
+      "medical_validation": false,
+      "preprocessing": {
+        "report_sha256": "19153bc04a22a844d2dd5f2a6fd963cfa3f9591c3ddefd08905fa288cef8db1f",
+        "status": "passed",
+        "training_started": false,
+        "training_benefit_validated": false,
+        "trl": {
+          "versions": {
+            "trl": "1.16.0",
+            "transformers": "5.20.2",
+            "torch": "2.11.0+cu128"
+          },
+          "shard_samples": [
+            797,
+            797,
+            797,
+            797
+          ],
+          "samples": 3188,
+          "images": 3188,
+          "whole_image_pixel_checks": 3188,
+          "batch_count": 800,
+          "batch_size": 4,
+          "supervised_tokens": 142735,
+          "no_truncation": true,
+          "answer_boundary_verified": true
+        },
+        "llamafactory": {
+          "versions": {
+            "llamafactory": "0.9.5",
+            "transformers": "5.6.0",
+            "torch": "2.11.0+cu128"
+          },
+          "shard_samples": [
+            797,
+            797,
+            797,
+            797
+          ],
+          "samples": 3188,
+          "images": 3188,
+          "whole_image_pixel_checks": 3188,
+          "batch_count": 800,
+          "batch_size": 4,
+          "supervised_tokens": 142735,
+          "no_truncation": true,
+          "answer_boundary_verified": true
+        }
+      }
+    },
+    "btxrd-xr-rrg-v3": {
+      "manifest_sha256": "4d9b95ab823f96512eff5c96fbcba507fb024e03730bcc2985f101dcf9a10146",
+      "summary_sha256": "284e57dff1617a9ca5746c8a47982daf8e7ccfba60fce79c6b6ee49fec0b17b8",
+      "status": "partial",
+      "seed": 42,
+      "source_manifest_sha256": "e88756124c483c48d3078afcf922ad8b20eacb64461af61a8be84d109f2e5199",
+      "splits": {
+        "test": 0,
+        "train": 2868,
+        "validation": 0
+      },
+      "medical_validation": false,
+      "patient_count": null,
+      "small_area_upper_exclusive": 0.01,
+      "parent_manifest_sha256": "78de91e444b0fd4fb0a53d71a54c75aadbdb4bf93024892a1098b1e427b76adb",
+      "reserved": 320,
+      "full": {
+        "images": 2868,
+        "positive": 1517,
+        "controls": 1351,
+        "regions": 1817,
+        "small_regions": 828
+      },
+      "preprocessing": {
+        "report_sha256": "fd471eae9148335bfad73981b9e8358947634d77acfe70ecaaaeac598d708ba5",
+        "status": "passed",
+        "training_started": false,
+        "training_benefit_validated": false,
+        "trl": {
+          "versions": {
+            "trl": "1.16.0",
+            "transformers": "5.20.2",
+            "torch": "2.11.0+cu128"
+          },
+          "shard_samples": [
+            717,
+            717,
+            717,
+            717
+          ],
+          "samples": 2868,
+          "images": 2868,
+          "whole_image_pixel_checks": 2868,
+          "batch_count": 360,
+          "batch_size": 8,
+          "supervised_tokens": 70096,
+          "no_truncation": true,
+          "answer_boundary_verified": true
+        },
+        "llamafactory": {
+          "versions": {
+            "llamafactory": "0.9.5",
+            "transformers": "5.6.0",
+            "torch": "2.11.0+cu128"
+          },
+          "shard_samples": [
+            717,
+            717,
+            717,
+            717
+          ],
+          "samples": 2868,
+          "images": 2868,
+          "whole_image_pixel_checks": 2868,
+          "batch_count": 360,
+          "batch_size": 8,
+          "supervised_tokens": 70096,
+          "no_truncation": true,
+          "answer_boundary_verified": true
+        }
+      }
+    },
+    "bone-xr-public-development-v1": {
+      "manifest_sha256": "2f6cea1d3d80d2cd8a74c4726e0bb22fd7e985141a65dcb953917ac691917f4d",
+      "summary_sha256": "ff8484ba67de95a4305f96b965b163bd08ae46948ee51d6036c6dcf2a33d3f0a",
+      "status": "partial",
+      "scope": "evaluation_only",
+      "splits": {
+        "test": 0,
+        "train": 0,
+        "validation": 104
+      },
+      "patients": 58,
+      "source_images": {
+        "DHA": 24,
+        "HME": 80
+      },
+      "sources": {
+        "DHA": {
+          "positive": 0,
+          "negative": 24,
+          "patient_groups": 24
+        },
+        "HME": {
+          "positive": 45,
+          "negative": 35,
+          "patient_groups": 34
+        }
+      }
+    }
+  }
+}

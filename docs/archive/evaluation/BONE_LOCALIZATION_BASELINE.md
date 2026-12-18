@@ -33,7 +33,7 @@ IoU 为交集面积除以并集面积。主分数是全部参考的平均 IoU，
 
 ## 真实 10 条训练包的确定性控制
 
-以下使用既有 [bone-localization-v1](../../../../datasets/bone_tumor/releases/bone-localization-v1/) 的全部 10 条。它们是构造控制，**不属于模型预测或医学准确率**。
+以下使用既有 bone-localization-v1 `../datasets/bone_tumor/releases/bone-localization-v1/` 的全部 10 条。它们是构造控制，**不属于模型预测或医学准确率**。
 
 | 控制 | 有效／无效／缺测 | 全参考平均 IoU | IoU≥0.5／≥0.75 |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@ IoU 为交集面积除以并集面积。主分数是全部参考的平均 IoU，
 | 错误格式 | 0／10／0 | 0 | 0／0 |
 | 不提供预测 | 0／0／10 | 0 | 0／0 |
 
-整图框虽然覆盖参考区域、格式也有效，IoU 仍低，说明“覆盖到目标”不能替代位置和范围匹配。回放为 1 只证明评分与参考自洽。原始结果见[真实包控制汇总](../../../runs/bone-localization-baseline-review-v1/package-scoring-controls.json)。
+整图框虽然覆盖参考区域、格式也有效，IoU 仍低，说明“覆盖到目标”不能替代位置和范围匹配。回放为 1 只证明评分与参考自洽。原始结果见真实包控制汇总 `runs/bone-localization-baseline-review-v1/package-scoring-controls.json`。
 
 ## 外部 GRAZ 定位校准结果
 
@@ -63,21 +63,21 @@ IoU 为交集面积除以并集面积。主分数是全部参考的平均 IoU，
 
 实际使用 Codex 登录后端，CLI `0.166.0`，模型身份保留为 **Codex default / unresolved**；未覆盖为未经核验的模型别名，不能称不同模型独立验证。本轮仅调用视觉定位角色：**3 次实际调用、82,177 reported tokens**，其中输入 81,727、输出 450，记录的调用总耗时约 73.73 秒；没有后端重试或缺测。订阅调用的美元成本未知，不能据此计算付费 API 成本，也不能将该小样本开销外推为千条生产成本。
 
-配置上限为 6 次实际调用、200,000 reported tokens，每请求最多 1 次重试、超时 240 秒，重试计入同一账本。token 上限含义是账本达到上限后阻止下一次调用，不是单次响应的硬 token 上限。真实响应、逐例指标和请求绑定保存在[校准报告](../../../runs/graz-localization-calibration-v1/report.json)及其运行目录；[摘要](../../../runs/bone-localization-baseline-review-v1/live-summary.json)便于核对汇总。
+配置上限为 6 次实际调用、200,000 reported tokens，每请求最多 1 次重试、超时 240 秒，重试计入同一账本。token 上限含义是账本达到上限后阻止下一次调用，不是单次响应的硬 token 上限。真实响应、逐例指标和请求绑定保存在校准报告 `runs/graz-localization-calibration-v1/report.json`及其运行目录；摘要 `runs/bone-localization-baseline-review-v1/live-summary.json`便于核对汇总。
 
-首次 CLI 的执行宿主返回了 **143**；后续检查发现持久报告、完整日志和 3 次后端尝试均记录完成。现有证据不能确定宿主退出与工件落盘的精确先后，也不能据此推断退出原因。随后同参数恢复退出码为 **0**，复验真实缓存、用量、请求事件及报告，**0 新调用、0 新 tokens，15 个文件的字节与 mtime 均不变**。见[恢复验收记录](../../../runs/bone-localization-baseline-review-v1/calibration-resume-verification.json)。
+首次 CLI 的执行宿主返回了 **143**；后续检查发现持久报告、完整日志和 3 次后端尝试均记录完成。现有证据不能确定宿主退出与工件落盘的精确先后，也不能据此推断退出原因。随后同参数恢复退出码为 **0**，复验真实缓存、用量、请求事件及报告，**0 新调用、0 新 tokens，15 个文件的字节与 mtime 均不变**。见恢复验收记录 `runs/bone-localization-baseline-review-v1/calibration-resume-verification.json`。
 
 ## 身份可行性与评估隔离
 
 BTXRD 原表有 3,746 张图及中心、年龄、性别等字段，但没有可靠患者／检查映射或官方划分。按“中心＋年龄＋性别”得到 295 种组合，其中 265 种包含多张图，最大组合有 54 张；**这些组合不是患者身份**。1,867 份区域 JSON 共 4,642 个形状的 `group_id` 均为空，不能把形状数当独立病灶数。审计仅复验已绑定的原表和全部 JSON，未再次解码影像，模型／网络调用均为 0。
 
-因此可靠患者数、检查数、独立病灶数继续为未知；不能用人口学字段补造 ID，再随机拆图宣称患者独立验证。BTXRD 保守保留一个来源组，当前及后续同路线工程扩量均仅 train。证据见[BTXRD 身份审计](../../../runs/bone-localization-baseline-review-v1/btxrd-identity-audit.json)。
+因此可靠患者数、检查数、独立病灶数继续为未知；不能用人口学字段补造 ID，再随机拆图宣称患者独立验证。BTXRD 保守保留一个来源组，当前及后续同路线工程扩量均仅 train。证据见BTXRD 身份审计 `runs/bone-localization-baseline-review-v1/btxrd-identity-audit.json`。
 
-隔离审计检查了 4,476 项图像身份观测，包括全量 BTXRD 与既有 8 个生产发布的来源图引用；该数不是去重图像数或患者数。未发现与 GRAZ 参考原图／显示图的已知身份重叠，全部 12 个原始身份及 12 个显示身份已在冻结生产排除清单内。它不覆盖未知重编码、裁剪和感知近重复，也不能证明跨来源患者互斥。见[身份隔离审计](../../../runs/bone-localization-baseline-review-v1/identity-overlap.json)。
+隔离审计检查了 4,476 项图像身份观测，包括全量 BTXRD 与既有 8 个生产发布的来源图引用；该数不是去重图像数或患者数。未发现与 GRAZ 参考原图／显示图的已知身份重叠，全部 12 个原始身份及 12 个显示身份已在冻结生产排除清单内。它不覆盖未知重编码、裁剪和感知近重复，也不能证明跨来源患者互斥。见身份隔离审计 `runs/bone-localization-baseline-review-v1/identity-overlap.json`。
 
 ## 回归、复现与阶段边界
 
-完整工程回归 **2,006 项通过**，包含固定分母、错误框、结构错误、预算中断、原响应缓存关联、账本重算、派生结果重签篡改和后端降级反例。合成反例验证工程行为；不能代替医学标注验证。见[回归日志](../../../runs/bone-localization-baseline-review-v1/pytest.log)。
+完整工程回归 **2,006 项通过**，包含固定分母、错误框、结构错误、预算中断、原响应缓存关联、账本重算、派生结果重签篡改和后端降级反例。合成反例验证工程行为；不能代替医学标注验证。见回归日志 `runs/bone-localization-baseline-review-v1/pytest.log`。
 
 从项目根目录执行以下只读复验和已完成恢复，可复用本轮结果：
 
@@ -94,4 +94,4 @@ BTXRD 原表有 3,746 张图及中心、年龄、性别等字段，但没有可�
 
 本轮没有开始训练，也没有以模型预测补写标签。GRAZ 是儿童腕部、来源阳性对象的定位参考，样本量仅 3，不能建立 BTXRD 医学标注准确率、临床敏感度／特异度或全身骨肿瘤诊断能力。旧 GRAZ 类别可见性任务成绩不移用于本定位任务，8 例保留材料也未获得本轮模型成绩。
 
-后续 **100 条来源参考定位工程扩量已完成并发布**至 [bone-localization-v2](../../../../datasets/bone_tumor/releases/bone-localization-v2/)。这 100 条包含原有 10 条，累计为 **100 条，不是 110 条**；扩量与验收详情见[100 条工程扩量报告](../recipes/BONE_LOCALIZATION_SCALE100.md)。它们仍是 train-only 来源监督候选，不能计为独立患者、正式诊断训练集或已证明有效的微调数据；是否改善模型须由冻结参考下的后续训练实验另行验证。本报告上述 3 例校准及用量统计保持原义，不因工程扩量而增加。
+后续 **100 条来源参考定位工程扩量已完成并发布**至 bone-localization-v2 `../datasets/bone_tumor/releases/bone-localization-v2/`。这 100 条包含原有 10 条，累计为 **100 条，不是 110 条**；扩量与验收详情见[100 条工程扩量报告](../recipes/BONE_LOCALIZATION_SCALE100.md)。它们仍是 train-only 来源监督候选，不能计为独立患者、正式诊断训练集或已证明有效的微调数据；是否改善模型须由冻结参考下的后续训练实验另行验证。本报告上述 3 例校准及用量统计保持原义，不因工程扩量而增加。

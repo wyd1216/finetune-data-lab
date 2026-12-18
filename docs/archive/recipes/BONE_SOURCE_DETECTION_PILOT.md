@@ -61,19 +61,19 @@ no_target 只表示本数据集任务范围的来源正常类，不表示没有�
 
 本轮已构建 **20／20 条：10 条原阳性定位＋10 条来源正常对照**，含 20 张不同字节和像素身份的 JPEG，全部为 train；validation／test 均为 0，弃答训练参考为 0。患者、检查和独立病灶数量仍未知。本轮模型调用、影像下载及训练均为 0；没有执行 AI 医学评估，不能把工程检查通过称为自动医学质量全部通过。
 
-[独立复验记录](../../../runs/bone-detection-review-v1/independent-review.json)逐项核对了原 XLSX 字面标签、10 条正常监督的全部存在性旗标与完整原始像素组、20 张实际 JPEG 字节／像素／尺寸／EXIF，以及 10 条阳性原 JSON 与外接框。母包 37 个文件逐字节一致，原 10 条阳性全部复用。完整 3,746 条来源身份与冻结评估清单比较，已记录字节／像素重叠为 0；这不证明未知患者身份、任意裁剪或重编码也已排除。独立复验无阻断项，原输入保持不变。
+独立复验记录 `runs/bone-detection-review-v1/independent-review.json`逐项核对了原 XLSX 字面标签、10 条正常监督的全部存在性旗标与完整原始像素组、20 张实际 JPEG 字节／像素／尺寸／EXIF，以及 10 条阳性原 JSON 与外接框。母包 37 个文件逐字节一致，原 10 条阳性全部复用。完整 3,746 条来源身份与冻结评估清单比较，已记录字节／像素重叠为 0；这不证明未知患者身份、任意裁剪或重编码也已排除。独立复验无阻断项，原输入保持不变。
 
 | 实际训练预处理路径 | 样本／图像 | 答案监督 tokens | 图像批次形状 | 像素／阳性几何检查 |
 | --- | --- | --- | --- | --- |
 | TRL | 20／20 | 338 | `20 × 3 × 896 × 896` | 20／10，均通过 |
 | LLaMA-Factory | 20／20 | 338 | `20 × 3 × 896 × 896` | 20／10，均通过 |
 
-两套真实路径均验证完整 JSON 答案边界、问题／图像／padding 掩码与无截断；像素张量对独立整图缩放参考的最大误差为 `1.1920928955078125e-7`，两框架验收合计约 **29.10 秒**。本批有效 profile 为 `image_max_pixels=7759650`、`image_min_pixels=1`，只适用于本批所验收的原图及固定 MedGemma processor 设置；不能借用旧 100 条定位包的 `11019470` 或推论任意默认训练配置均通过。版本、实际字段和逐框架结果见[真实框架摘要](../../../runs/bone-detection-review-v1/framework-summary.json)。预处理通过没有启动训练，也没有建立训练收益。
+两套真实路径均验证完整 JSON 答案边界、问题／图像／padding 掩码与无截断；像素张量对独立整图缩放参考的最大误差为 `1.1920928955078125e-7`，两框架验收合计约 **29.10 秒**。本批有效 profile 为 `image_max_pixels=7759650`、`image_min_pixels=1`，只适用于本批所验收的原图及固定 MedGemma processor 设置；不能借用旧 100 条定位包的 `11019470` 或推论任意默认训练配置均通过。版本、实际字段和逐框架结果见真实框架摘要 `runs/bone-detection-review-v1/framework-summary.json`。预处理通过没有启动训练，也没有建立训练收益。
 
-[评分控制](../../../runs/bone-detection-review-v1/score-controls.json)使用真实包中的参考回放及构造输出，**不是模型准确率**。参考回放的存在性 utility 和阳性 IoU 为 1；全部输出整图框时，10 条正常参考全部误报，阳性平均 IoU 仅约 `0.06145`。全部输出 no_target 会漏掉 10 条阳性；全部弃答为 0 次有效判定，旧数组输出为 20 条无效，缺测为 20 条缺测。存在性按固定 20 条参考、定位按固定 10 条阳性参考报告；弃答、无效及缺测不降低分母，也不能当正确阴性。IoU 阈值只是几何描述，不是临床合格线。
+评分控制 `runs/bone-detection-review-v1/score-controls.json`使用真实包中的参考回放及构造输出，**不是模型准确率**。参考回放的存在性 utility 和阳性 IoU 为 1；全部输出整图框时，10 条正常参考全部误报，阳性平均 IoU 仅约 `0.06145`。全部输出 no_target 会漏掉 10 条阳性；全部弃答为 0 次有效判定，旧数组输出为 20 条无效，缺测为 20 条缺测。存在性按固定 20 条参考、定位按固定 10 条阳性参考报告；弃答、无效及缺测不降低分母，也不能当正确阴性。IoU 阈值只是几何描述，不是临床合格线。
 
-完整回归为 **2,256 passed，64.46 秒**，见[测试日志](../../../runs/bone-detection-review-v1/pytest.log)。同参数完成恢复重新核验全来源、区域及包收据，进程成功退出；全部 65 个运行文件的 SHA256、大小与修改时间均保持不变，新增模型／影像下载为 0，见[恢复验收](../../../runs/bone-detection-review-v1/resume-verification.json)。
+完整回归为 **2,256 passed，64.46 秒**，见测试日志 `runs/bone-detection-review-v1/pytest.log`。同参数完成恢复重新核验全来源、区域及包收据，进程成功退出；全部 65 个运行文件的 SHA256、大小与修改时间均保持不变，新增模型／影像下载为 0，见恢复验收 `runs/bone-detection-review-v1/resume-verification.json`。
 
 本批与此前 9 个训练发布版本合并去重后，重叠 **11 图**，净新增 **9 图**。旧 100 条定位包保持不变；新配方的 20 条不能加成“120 个独立病例”，也不能据多个任务行重复统计独立患者。来源 normal／肿瘤标签仍是作者参考，不是独立医学真值。
 
-已发布至[共享 bone-detection-v1](../../../../datasets/bone_tumor/releases/bone-detection-v1)，发布验收另见[版本回执](../../../../datasets/bone_tumor/releases/bone-detection-v1.validation.json)。包内 61 个文件发布前后逐一核对大小与 SHA256，原运行保留相对符号链接；实际清单摘要为 `5be738e60045bc4fea6d61a254b193c6b590585a55239a712c32d0cf83e751ef`。完整运行包见[本次 dataset](../../../runs/bone-detection-pilot-v1/dataset)。本阶段完成的是来源参考监督工程交付及实际训练预处理验收，独立医学可靠性、拒答能力和下游训练收益仍未验收。
+已发布至共享 bone-detection-v1 `../datasets/bone_tumor/releases/bone-detection-v1`，发布验收另见版本回执 `../datasets/bone_tumor/releases/bone-detection-v1.validation.json`。包内 61 个文件发布前后逐一核对大小与 SHA256，原运行保留相对符号链接；实际清单摘要为 `5be738e60045bc4fea6d61a254b193c6b590585a55239a712c32d0cf83e751ef`。完整运行包见本次 dataset `runs/bone-detection-pilot-v1/dataset`。本阶段完成的是来源参考监督工程交付及实际训练预处理验收，独立医学可靠性、拒答能力和下游训练收益仍未验收。
