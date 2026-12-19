@@ -827,7 +827,8 @@ def test_issue14_ct_training_verify_replays_rrg_history(tmp_path, monkeypatch):
         "sample_id": "h1", "patient_id": "CancerVerse:" + blocked_exam["source_patient_group"],
         "exam_id": blocked_exam["study_id"], "split": "test", "image": "images/x.png",
     }]))
-    vol_sha = "e" * 64
+    (publish / "vol.nii.gz").write_bytes(b"synthetic-ct-volume-issue14")
+    vol_sha = sha(publish / "vol.nii.gz")
     write_json(other_pkg / "manifest.json", {"artifacts": {"images/x.png": {"sha256": vol_sha}}})
     (publish / "train.jsonl").write_text(jsonl([{
         "exam_id": selected_exam["study_id"], "patient_id": "CancerVerse:" + selected_exam["source_patient_group"],
@@ -1780,7 +1781,9 @@ def test_iter3_r5_ct_training_verify_blocks_uppercase_denied_hash(tmp_path, monk
         "sample_id": "h1", "patient_id": "CancerVerse:p-blk", "exam_id": "study-blk",
         "split": "test", "image": "images/x.png",
     }]))
-    write_json(other_pkg / "manifest.json", {"artifacts": {"images/x.png": {"sha256": "e" * 64}}})
+    (publish / "vol.nii.gz").write_bytes(b"synthetic-ct-volume-r5")
+    vol_sha = sha(publish / "vol.nii.gz")
+    write_json(other_pkg / "manifest.json", {"artifacts": {"images/x.png": {"sha256": vol_sha}}})
     write_json(datasets / "catalog.json", {"assets": [
         {"path": "benchmarks/dolchid-rrg-cbct-holdout-v1", "splits": {"test": 1}},
     ]})
@@ -1796,7 +1799,7 @@ def test_iter3_r5_ct_training_verify_blocks_uppercase_denied_hash(tmp_path, monk
     }]))
     (publish / "labels.jsonl").write_text(jsonl([{
         "exam_id": "study-ok", "source_receipt": "receipt.json",
-        "volumes": [{"path": "vol.nii.gz", "sha256": "E" * 64, "phase": None}],
+        "volumes": [{"path": "vol.nii.gz", "sha256": vol_sha.upper(), "phase": None}],
     }]))
     (publish / "clinical_evidence.jsonl").write_text(jsonl([{
         "exam_id": "study-ok", "publisher_report": selected_exam["report"],
@@ -1927,3 +1930,244 @@ def test_iter3_n5_n6_spine_trial_framework_receipt_type_and_duplicate_bytes(tmp_
         (trial / "llamafactory/eval.jsonl").write_text(jsonl(lf))
         with pytest.raises(ValueError, match="one-image evaluation"):
             stf._view(trial, sub / "scratch", question=acc[0]["question"])
+
+
+# ---------------------------------------------------------------------------
+# Iteration 4 regression tests (F1: transitive resume/prior_state closure &
+# preflight symlinks; F2: volume sha256 format & manifest pin binding)
+# ---------------------------------------------------------------------------
+
+def test_iter4_f1_diagnosis_legacy_resume_preflight_bridge(tmp_path, monkeypatch):
+    # R1f: legacy checkpoint with PMC271(train,{t1,t2}) and PMC273(test,{t3,t4}) in accepted,
+    # empty document_groups, and preflights/PMC272.json({t2,t3}) bridging them on disk.
+    ca = _build_diag_case(tmp_path, "PMC271", "train", doi="10.1234/t1", extra_dois=["10.1234/t2"],
+                          colors=((10, 20, 30), (11, 20, 30)))
+    cb = _build_diag_case(tmp_path, "PMC272", "train", doi="10.1234/t2", extra_dois=["10.1234/t3"],
+                          colors=((20, 30, 40), (21, 30, 40)))
+    cb["preflight"]["status"] = "preflight_rejected"
+    cb["preflight"]["reasons"] = [{"reason": "license_excluded"}]
+    cc = _build_diag_case(tmp_path, "PMC273", "test", doi="10.1234/t3", extra_dois=["10.1234/t4"],
+                          colors=((30, 40, 50), (31, 40, 50)))
+    sel_path, bench_path = _make_diag_selection_and_benchmark(tmp_path, [ca, cb, cc])
+    cases = {c["pmcid"]: c for c in (ca, cc)}
+    monkeypatch.setattr(diag, "verify_trial_candidates", lambda p: read_json(p))
+    monkeypatch.setattr(diag, "freeze_queue", lambda *a: [ca["assignment"], cc["assignment"]])
+    monkeypatch.setattr(diag, "preflight_pmc_document", lambda pmcid, *a, cs=cases, **k: cs[pmcid]["preflight"])
+    monkeypatch.setattr(diag, "_pmc_licensed_figures", lambda pmcid, *a, cs=cases, **k: [cs[pmcid]["record"].model_copy(deep=True)])
+    run_dir = tmp_path / "run"
+    cfg = diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                               target_cases=4, max_documents=2)
+    diag.run_bone_diagnosis(cfg, "synthetic", run_dir,
+                            runner_factory=lambda *a: FakeRunner(ca["response"], ca["review"], tmp_path / "fake"))
+    st = diag._load_state(run_dir / "state.json")
+    assert {c["record"]["metadata"]["pmcid"] for c in st["accepted"]} == {"PMC271", "PMC273"}
+    st["document_groups"] = []
+    diag._checkpoint(run_dir / "state.json", st)
+    write_json(run_dir / "preflights/PMC272.json", cb["preflight"])
+    (run_dir / "report.json").unlink()
+    with pytest.raises(ValueError, match="Parent original document cross-partition conflict"):
+        diag.run_bone_diagnosis(cfg, "synthetic", run_dir, resume=True,
+                                runner_factory=lambda *a: FakeRunner(ca["response"], ca["review"], tmp_path / "fake"))
+
+
+def test_iter4_f1_expansion_resume_transitive_bridges(tmp_path, monkeypatch):
+    # Shared helper creating a valid parent run + child run with accepted PMC306(val) and PMC307(test).
+    case_p = _build_diag_case(tmp_path, "PMC300", "train", colors=((1, 2, 3), (4, 5, 6)))
+    case_v = _build_diag_case(tmp_path, "PMC306", "validation", doi="10.1234/ok2",
+                              colors=((5, 15, 25), (35, 45, 55)), use_diag_source=True)
+    case_t = _build_diag_case(tmp_path, "PMC307", "test", doi="10.1234/ok3",
+                              colors=((15, 25, 35), (45, 55, 65)), use_diag_source=True)
+    case_bridge = _build_diag_case(tmp_path, "PMC888", "train", doi="10.1234/ok2", extra_dois=["10.1234/ok3"],
+                                   colors=((25, 35, 45), (55, 65, 75)), use_diag_source=True)
+    case_bridge["preflight"]["status"] = "preflight_rejected"
+    case_bridge["preflight"]["reasons"] = [{"reason": "original_license_not_allowed"}]
+    sel_path, bench_path = _make_diag_selection_and_benchmark(tmp_path, [case_p, case_v, case_t, case_bridge])
+    monkeypatch.setattr(diag, "verify_trial_candidates", lambda p: read_json(p))
+    monkeypatch.setattr(exp, "verify_trial_candidates", lambda p: read_json(p))
+    monkeypatch.setattr(diag, "freeze_queue", lambda *a: [case_p["assignment"]])
+    monkeypatch.setattr(diag, "preflight_pmc_document", lambda *a, **k: case_p["preflight"])
+    monkeypatch.setattr(diag, "_pmc_licensed_figures", lambda *a, **k: [case_p["record"].model_copy(deep=True)])
+    parent = tmp_path / "parent"
+    diag.run_bone_diagnosis(
+        diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                             target_cases=4, max_documents=1),
+        "synthetic", parent, runner_factory=lambda *a: FakeRunner(case_p["response"], case_p["review"], tmp_path / "pf"),
+    )
+    child_cases = {c["pmcid"]: c for c in (case_v, case_t)}
+    exp_cfg = exp.ExpansionConfig(continue_from=str(parent), candidate_manifest=str(sel_path),
+                                  benchmark_manifest=str(bench_path), target_cases=6, max_documents=2)
+    monkeypatch.setattr(exp, "continuation_queue", lambda *a: [case_v["assignment"], case_t["assignment"]])
+    monkeypatch.setattr(exp, "preflight_pmc_document", lambda pmcid, *a, cs=child_cases, **k: cs[pmcid]["preflight"])
+    monkeypatch.setattr(exp, "_collect", lambda pf, *a, cs=child_cases, **k: [cs[pf["pmcid"]]["record"].model_copy(deep=True)])
+
+    # R4b: transitive seen_documents conflict through document_groups.
+    c_r4b = tmp_path / "child-r4b"
+    exp.expand_bone_diagnosis(exp_cfg, "synthetic", c_r4b,
+                              runner_factory=lambda *a: FakeRunner(case_v["response"], case_v["review"], tmp_path / "cf-b"))
+    s_b = diag._load_state(c_r4b / "state.json")
+    s_b["accepted"] = [c for c in s_b["accepted"] if c["record"]["metadata"]["pmcid"] in {"PMC300", "PMC306"}]
+    s_b.pop("blocked_documents", None)
+    s_b["seen_documents"] = {
+        "doi:10.1234/ok2": {"pmcid": "PMC306", "split": "validation"},
+        "doi:10.1234/bridge": {"pmcid": "PMC999", "split": "test"},
+    }
+    s_b["document_groups"] = [["doi:10.1234/ok2", "doi:10.1234/bridge", "pmcid:PMC888"]]
+    diag._checkpoint(c_r4b / "state.json", s_b)
+    (c_r4b / "report.json").unlink()
+    with pytest.raises(ValueError, match="Parent original document cross-partition conflict"):
+        exp.expand_bone_diagnosis(exp_cfg, "synthetic", c_r4b, resume=True,
+                                  runner_factory=lambda *a: FakeRunner(case_v["response"], case_v["review"], tmp_path / "cf-b"))
+
+    # R4c (orphan preflight, no outcome) and R4e (preflight + outcomes entry).
+    for mode in ("r4c_orphan", "r4e_with_outcome", "r4e_single_accepted_outcome"):
+        c_dir = tmp_path / f"child-{mode}"
+        exp.expand_bone_diagnosis(exp_cfg, "synthetic", c_dir,
+                                  runner_factory=lambda *a, m=mode: FakeRunner(case_v["response"], case_v["review"], tmp_path / f"cf-{m}"))
+        st = diag._load_state(c_dir / "state.json")
+        st.pop("blocked_documents", None)
+        st.pop("document_groups", None)
+        if mode == "r4e_with_outcome":
+            st["outcomes"].append({"pmcid": "PMC888", "split": "train", "status": "rejected",
+                                   "reason": "preflight:original_license_not_allowed"})
+        elif mode == "r4e_single_accepted_outcome":
+            st["accepted"] = [c for c in st["accepted"] if c["record"]["metadata"]["pmcid"] in {"PMC300", "PMC306"}]
+            st["seen_documents"].pop("doi:10.1234/ok3", None)
+            st["seen_documents"].pop("pmcid:PMC307", None)
+            st["outcomes"] = [o for o in st["outcomes"] if o["pmcid"] != "PMC307"] + [
+                {"pmcid": "PMC888", "split": "train", "status": "rejected",
+                 "reason": "preflight:original_license_not_allowed"}
+            ]
+        write_json(c_dir / "preflights/PMC888.json", case_bridge["preflight"])
+        diag._checkpoint(c_dir / "state.json", st)
+        (c_dir / "report.json").unlink()
+        with pytest.raises(ValueError, match="Parent original document cross-partition conflict"):
+            exp.expand_bone_diagnosis(exp_cfg, "synthetic", c_dir, resume=True,
+                                      runner_factory=lambda *a, m=mode: FakeRunner(case_v["response"], case_v["review"], tmp_path / f"cf-{m}"))
+
+
+def test_iter4_f1_prior_state_orphan_preflight_and_symlink_rejected(tmp_path):
+    # R4d: orphan preflights/PMC888.json (no outcomes entry) bridging accepted PMC306(val) and PMC307(test).
+    parent = tmp_path / "parent-r4d"
+    c_val = _build_diag_case(tmp_path, "PMC306", "validation", doi="10.1234/ok2",
+                             colors=((10, 20, 30), (11, 20, 30)))
+    c_test = _build_diag_case(tmp_path, "PMC307", "test", doi="10.1234/ok3",
+                              colors=((40, 50, 60), (41, 50, 60)))
+    c_bridge = _build_diag_case(tmp_path, "PMC888", "train", doi="10.1234/ok2", extra_dois=["10.1234/ok3"],
+                                colors=((70, 80, 90), (71, 80, 90)))
+    write_json(parent / "preflights/PMC306.json", c_val["preflight"])
+    write_json(parent / "preflights/PMC307.json", c_test["preflight"])
+    write_json(parent / "preflights/PMC888.json", c_bridge["preflight"])
+    diag._checkpoint(parent / "state.json", {
+        "accepted": [
+            {"case_id": "cv", "split": "validation", "document_keys": ["pmcid:PMC306", "doi:10.1234/ok2"],
+             "record": c_val["record"].model_dump(mode="json")},
+            {"case_id": "ct", "split": "test", "document_keys": ["pmcid:PMC307", "doi:10.1234/ok3"],
+             "record": c_test["record"].model_dump(mode="json")},
+        ],
+        "outcomes": [
+            {"pmcid": "PMC306", "split": "validation", "status": "accepted"},
+            {"pmcid": "PMC307", "split": "test", "status": "accepted"},
+        ],
+    })
+    with pytest.raises(ValueError, match="Parent original document cross-partition conflict"):
+        exp.prior_state([parent])
+
+    # Symlinked preflight receipt rejected by _preflight_document_groups, _parent_document_groups, and prior_state.
+    sym_run = tmp_path / "sym-run"
+    (sym_run / "preflights").mkdir(parents=True)
+    target = tmp_path / "outside.json"
+    write_json(target, c_bridge["preflight"])
+    (sym_run / "preflights/PMC888.json").symlink_to(target)
+    diag._checkpoint(sym_run / "state.json", {"accepted": [], "outcomes": []})
+    with pytest.raises(ValueError, match="Symlinked preflight receipt"):
+        diag._preflight_document_groups(sym_run)
+    with pytest.raises(ValueError, match="Symlinked preflight receipt"):
+        exp._parent_document_groups([sym_run])
+    with pytest.raises(ValueError, match="Symlinked preflight receipt"):
+        exp.prior_state([sym_run])
+
+
+def test_iter4_f2_ct_training_verify_rejects_malformed_and_masked_volume_hash(tmp_path, monkeypatch):
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    spec = importlib.util.spec_from_file_location(
+        "build_bone_rrg_ct_training_f2",
+        Path(scripts_dir) / "build_bone_rrg_ct_training.py",
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    datasets = tmp_path / "datasets"; runs = tmp_path / "runs"; runs.mkdir()
+    holdout = datasets / "benchmarks/bone-rrg-3d-holdout-v2"; holdout.mkdir(parents=True)
+    write_json(holdout / "manifest.json", {"artifacts": {}})
+    meta = tmp_path / "meta.csv"; meta.write_text("synthetic")
+    publish = tmp_path / "publish"; publish.mkdir()
+    vol_path = publish / "vol.nii.gz"
+    vol_path.write_bytes(b"SYNTHETIC_DENIED_VOLUME")
+    real_sha = sha(vol_path)
+    selected_exam = {
+        "study_id": "study-ok", "source_patient_group": "p-ok", "report": "Findings: Normal.\nImpression: Normal.",
+        "report_sha256": mod.text_pin("Findings: Normal.\nImpression: Normal."), "source_volumes": [{"phase": None}],
+    }
+    other_pkg = datasets / "benchmarks/dolchid-rrg-cbct-holdout-v1"; other_pkg.mkdir(parents=True)
+    (other_pkg / "test.jsonl").write_text(jsonl([{
+        "sample_id": "h1", "patient_id": "CancerVerse:p-blk", "exam_id": "study-blk",
+        "split": "test", "image": "images/x.png",
+    }]))
+    write_json(other_pkg / "manifest.json", {"artifacts": {"images/x.png": {"sha256": real_sha}}})
+    write_json(datasets / "catalog.json", {"assets": [
+        {"path": "benchmarks/dolchid-rrg-cbct-holdout-v1", "splits": {"test": 1}},
+    ]})
+    monkeypatch.setattr(mod, "source_pool", lambda *a, **k: ([], set(), set(), set(), {"p": "1"}))
+    monkeypatch.setattr(mod, "negative_candidates", lambda _m, _k, deny, held: ([selected_exam], 1))
+    monkeypatch.setattr(mod, "evidence", lambda src: (["Normal."], "Normal.", "neg", []))
+    monkeypatch.setattr(mod, "isolated", lambda text: ("Normal.", "Normal."))
+    monkeypatch.setattr(mod, "phase_order", lambda *a: [])
+    write_json(publish / "receipt.json", {"study_id": "study-ok", "volumes": {}})
+    (publish / "train.jsonl").write_text(jsonl([{
+        "exam_id": "study-ok", "patient_id": "CancerVerse:p-ok",
+        "findings": "Normal.", "impression": "Normal.", "images": ["vol.nii.gz"],
+    }]))
+    (publish / "clinical_evidence.jsonl").write_text(jsonl([{
+        "exam_id": "study-ok", "publisher_report": selected_exam["report"],
+        "report_sha256": selected_exam["report_sha256"], "supported_quotes": ["Normal."],
+    }]))
+
+    def _rehash(claimed_sha):
+        (publish / "labels.jsonl").write_text(jsonl([{
+            "exam_id": "study-ok", "source_receipt": "receipt.json",
+            "volumes": [{"path": "vol.nii.gz", "sha256": claimed_sha, "phase": None}],
+        }]))
+        files = {p.relative_to(publish).as_posix(): sha(p) for p in publish.rglob("*") if p.is_file() and p.name != "manifest.json"}
+        write_json(publish / "manifest.json", {
+            "version": mod.VERSION, "parents": {"p": "1"}, "frozen_holdout_sha256": sha(holdout / "manifest.json"), "files": files,
+        })
+        write_json(publish.with_suffix(".validation.json"), {"splits": {"train": 1}, "manifest_sha256": sha(publish / "manifest.json")})
+
+    for bad_val, pattern in (
+        ("", "invalid image hash"),
+        ("   ", "invalid image hash"),
+        ("abcd", "invalid image hash"),
+        ("g" * 64, "invalid image hash"),
+        (None, "missing image hash"),
+        (123, "missing image hash"),
+        ("a" * 64, "volume hash mismatch"),
+        (real_sha.upper(), "denied image hash"),
+    ):
+        _rehash(bad_val)
+        with pytest.raises(ValueError, match=pattern):
+            mod.verify(publish, datasets, meta, run_root=runs)
+
+    # Missing volume file on disk / manifest cannot pass with a fabricated valid hash.
+    vol_path.unlink()
+    _rehash("a" * 64)
+    with pytest.raises(ValueError, match="missing volume file"):
+        mod.verify(publish, datasets, meta, run_root=runs)
+
+    # Positive control: non-denied volume with matching manifest pin passes cleanly.
+    vol_path.write_bytes(b"SYNTHETIC_ALLOWED_VOLUME")
+    allowed_sha = sha(vol_path)
+    _rehash(allowed_sha)
+    res = mod.verify(publish, datasets, meta, run_root=runs)
+    assert res["status"] == "passed" and res["ct_exams_replayed"] == 1

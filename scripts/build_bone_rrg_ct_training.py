@@ -494,15 +494,38 @@ def verify(publish, datasets, metadata, *, run_root=None):
                 and clinical["supported_quotes"] == quotes and (row["findings"], row["impression"]) == (sections or expected),
                 "Published Findings, Impression or source report did not replay")
         receipt = read_json(safe(publish, label["source_receipt"]))
-        require(row["images"] == [v["path"] for v in label["volumes"]]
-                and [v["phase"] for v in label["volumes"]] == [v["phase"] for v in source["source_volumes"]]
+        volumes = label.get("volumes")
+        require(isinstance(volumes, list) and all(isinstance(v, dict) for v in volumes),
+                "Wrong CT phase, exam or image binding")
+        require(row["images"] == [v.get("path") for v in volumes]
+                and [v.get("phase") for v in volumes] == [v["phase"] for v in source["source_volumes"]]
                 and receipt["study_id"] == exam,
                 "Wrong CT phase, exam or image binding")
         denied_lower = {h.strip().lower() for h in denied_hashes if isinstance(h, str) and h.strip()}
-        require(all(isinstance(v.get("sha256"), str) for v in label["volumes"]),
-                "Wrong CT phase, exam or image binding: missing image hash")
-        require(not denied_lower & {v["sha256"].strip().lower() for v in label["volumes"]},
-                "Wrong CT phase, exam or image binding: denied image hash")
+        publish_root = publish.resolve(strict=True)
+        for v in volumes:
+            require(isinstance(v.get("sha256"), str),
+                    "Wrong CT phase, exam or image binding: missing image hash")
+            vol_sha = v["sha256"].strip().lower()
+            require(re.fullmatch(r"[0-9a-f]{64}", vol_sha) is not None,
+                    "Wrong CT phase, exam or image binding: invalid image hash")
+            require(vol_sha not in denied_lower,
+                    "Wrong CT phase, exam or image binding: denied image hash")
+            require(isinstance(v.get("path"), str) and v["path"].strip(),
+                    "Wrong CT phase, exam or image binding: missing volume path")
+            try:
+                vol_file = safe(publish_root, v["path"])
+            except FileNotFoundError as exc:
+                raise ValueError("Wrong CT phase, exam or image binding: missing volume file") from exc
+            vol_rel = vol_file.relative_to(publish_root).as_posix()
+            pinned_sha = manifest["files"].get(vol_rel)
+            require(isinstance(pinned_sha, str) and re.fullmatch(r"[0-9a-f]{64}", pinned_sha.strip().lower()) is not None,
+                    "Wrong CT phase, exam or image binding: missing volume manifest pin")
+            pinned_lower = pinned_sha.strip().lower()
+            require(not vol_file.is_symlink() and pinned_lower == vol_sha,
+                    "Wrong CT phase, exam or image binding: volume hash mismatch")
+            require(pinned_lower not in denied_lower,
+                    "Wrong CT phase, exam or image binding: denied image hash")
         phase_order(source | {"images": row["images"]}, receipt)
     return {"status": "passed", "ct_exams_replayed": len(reports), "heldout_overlap": 0,
             "manifest_sha256": validation["manifest_sha256"]}

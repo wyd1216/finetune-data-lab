@@ -11,7 +11,8 @@ from typing import Literal
 import yaml
 from .bone_diagnosis import (DiagnosisConfig, DiagnosisFetcher, ReusingFetcher, DurableInference,
     split_targets, original_keys, partition_conflict, _all_document_groups, _preflight_document_groups,
-    _apply_document_gate, _close_document_keys, _record_bytes_overlap, _checkpoint, _load_state, _extract_case)
+    _resume_document_evidence, _validate_retained_accepted, _apply_document_gate, _close_document_keys,
+    _record_bytes_overlap, _checkpoint, _load_state, _extract_case)
 from .case_diagnosis import (VERSION, SPLITS, source_payload, export_diagnosis, verify_diagnosis_export, sha, rows)
 from .diagnosis_sources import (preflight_pmc_document, assemble_single_case, inspect_single_case,
     predownload_screen, VERSION as SOURCE_VERSION, SECTION_VERSION)
@@ -194,7 +195,12 @@ def _parent_document_groups(chain):
             add(group)
         for case in parent_state.get("accepted", []):
             add(case.get("document_keys", []))
-        for path in sorted((parent / "preflights").glob("*.json")):
+        preflights_dir = parent / "preflights"
+        if preflights_dir.is_symlink():
+            raise ValueError(f"Symlinked preflights directory is not allowed: {preflights_dir}")
+        for path in sorted(preflights_dir.glob("*.json")):
+            if path.is_symlink():
+                raise ValueError(f"Symlinked preflight receipt is not allowed: {path}")
             preflight = read_json(path)
             add([*original_keys(preflight), f"pmcid:{path.stem}"])
     return groups
@@ -224,8 +230,22 @@ def prior_state(chain):
                 case_keys.add(f"pmcid:{case_pmcid}")
             if case_keys:
                 doc_key_sets.append(case_keys)
+        for key, meta in parent_state.get("seen_documents", {}).items():
+            if isinstance(key, str) and isinstance(meta, dict) and isinstance(meta.get("split"), str):
+                owner = {"pmcid": meta.get("pmcid"), "split": meta["split"]}
+                if isinstance(owner["pmcid"], str):
+                    doc_key_sets.append({key, f"pmcid:{owner['pmcid']}"})
+                if key in documents and documents[key]["split"] != owner["split"]:
+                    blocked_documents.add(key)
+                    continue
+                documents.setdefault(key, owner)
         outcomes = {o["pmcid"]: o for o in parent_state["outcomes"]}
-        for path in sorted((parent / "preflights").glob("*.json")):
+        preflights_dir = parent / "preflights"
+        if preflights_dir.is_symlink():
+            raise ValueError(f"Symlinked preflights directory is not allowed: {preflights_dir}")
+        for path in sorted(preflights_dir.glob("*.json")):
+            if path.is_symlink():
+                raise ValueError(f"Symlinked preflight receipt is not allowed: {path}")
             preflight = read_json(path)
             keys = original_keys(preflight)
             doc_key_sets.append(set(keys) | {f"pmcid:{path.stem}"})
@@ -275,33 +295,10 @@ def prior_state(chain):
                     blocked_pixels |= extra_pixels
                     changed = True
     # Fail closed only when a retained accepted case participates in a conflict or blocklist.
-    _validate_retained_accepted(cases, pixels, documents, blocked_pixels, blocked_documents)
+    _validate_retained_accepted(
+        cases, pixels, documents, blocked_pixels, blocked_documents, document_groups=doc_key_sets
+    )
     return cases, pixels, documents, sorted(blocked_pixels), sorted(blocked_documents)
-
-
-def _validate_retained_accepted(cases, pixels, documents, blocked_pixels, blocked_documents):
-    """Fail closed when any retained accepted case conflicts with document/pixel ledgers or blocklists."""
-    accepted_pixels = {}
-    accepted_docs = {}
-    for case in cases:
-        case_pmcid = case["record"]["metadata"]["pmcid"]
-        case_keys = set(case["document_keys"])
-        if case_keys & blocked_documents:
-            raise ValueError("Parent original document cross-partition conflict")
-        for key in case_keys:
-            if key in accepted_docs and accepted_docs[key] != case["split"]:
-                raise ValueError("Parent original document cross-partition conflict")
-            accepted_docs[key] = case["split"]
-            if key in documents and documents[key]["split"] != case["split"]:
-                raise ValueError("Parent original document cross-partition conflict")
-        for image in case["record"]["images"]:
-            key = inspect_image(image["path"], image["sha256"])["pixel_sha256"]
-            if key in blocked_pixels:
-                raise ValueError("Parent collected pixel alias requires quarantine")
-            if accepted_pixels.setdefault(key, case_pmcid) != case_pmcid:
-                raise ValueError("Parent collected pixel alias requires quarantine")
-            if key in pixels and pixels[key] != case_pmcid:
-                raise ValueError("Parent collected pixel alias requires quarantine")
 
 
 def load_config(path):
@@ -392,12 +389,16 @@ def expand_bone_diagnosis(config: ExpansionConfig, task: str, run_dir: Path, *, 
                     _all_document_groups(state),
                 )
                 state["blocked_documents"] = sorted(merged_blocked_docs)
+                val_docs, val_blocked = _resume_document_evidence(
+                    run_dir, state["outcomes"], state["seen_documents"], merged_blocked_docs
+                )
                 _validate_retained_accepted(
                     state["accepted"],
                     state["seen_pixels"],
-                    state["seen_documents"],
+                    val_docs,
                     set(state["blocked_pixels"]),
-                    merged_blocked_docs,
+                    val_blocked,
+                    document_groups=state["document_groups"],
                 )
             queue = read_json(run_dir / "candidate-queue.json")["assignments"]
             if queue != continuation_queue(selection, config, chain) or state["fingerprint"] != invocation["fingerprint"]:
