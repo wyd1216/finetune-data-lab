@@ -101,7 +101,7 @@ def _request(view):
     return json.dumps(language.model_input(view["facts"]), sort_keys=True, separators=(",", ":"))
 
 
-def _observation(root, job):
+def _observation(root, job, *, sqlite_ledger=None, max_model_calls: int = 1):
     name, condition, view = job
     task = {"image": name, "condition": condition}
     if view["status"] != "accepted":
@@ -116,8 +116,8 @@ def _observation(root, job):
         if saved["input_sha256"] != fingerprint or (saved["image"], saved["condition"]) != (name, condition):
             raise ValueError("Saved observation belongs to a different model input")
         return saved
-    settings = Settings(backend="codex", retries=0, max_model_calls=1, max_total_tokens=TOKEN_LIMIT)
-    runner = CodexRunner(settings, folder)
+    settings = Settings(backend="codex", retries=0, max_model_calls=max_model_calls, max_total_tokens=TOKEN_LIMIT)
+    runner = CodexRunner(settings, folder, sqlite_ledger=sqlite_ledger)
     result = {**task, "input_sha256": fingerprint, "backend": "codex", "cli_version": runner.version,
               "model": settings.codex_generator_model or "Codex default (unresolved)"}
     try:
@@ -129,27 +129,44 @@ def _observation(root, job):
         result.update(status="error", reason=str(exc))
     finally:
         runner.close()
-    result["usage"] = read_json(folder / "codex_usage.json")
+    if sqlite_ledger is not None:
+        result["usage"] = dict(runner.ledger)
+    else:
+        result["usage"] = read_json(folder / "codex_usage.json")
     write_json(result_path, result)
     return result
 
 
-def compare(root, records):
+def compare(root, records, *, sqlite_ledger=None):
     jobs = list(_tasks(records))
+    shared_call_cap = max(1, len(jobs)) if sqlite_ledger is not None else 1
     results = []
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         for start in range(0, len(jobs), WORKERS):
-            consumed = sum(read_json(p)["total_tokens"] for p in (root / "model").glob("*/*/codex_usage.json"))
+            if sqlite_ledger is not None:
+                consumed = sqlite_ledger.summary()["total_tokens"]
+            else:
+                consumed = sum(read_json(p)["total_tokens"] for p in (root / "model").glob("*/*/codex_usage.json"))
             batch = jobs[start:start + WORKERS]
             ready = []
             for job in batch:
                 name, condition, view = job
-                used = (root / "model" / name / condition / "codex_usage.json").exists()
+                if sqlite_ledger is not None:
+                    slot_dir = (root / "model" / name / condition).resolve()
+                    used = any(
+                        r["request_id"].startswith(f"codex:{slot_dir}:")
+                        for r in sqlite_ledger.list_reservations()
+                    )
+                else:
+                    used = (root / "model" / name / condition / "codex_usage.json").exists()
                 if consumed < TOKEN_LIMIT or used or view["status"] != "accepted":
                     ready.append(job)
                 else:
                     results.append({"image": name, "condition": condition, "status": "budget_missing"})
-            results.extend(pool.map(lambda job: _observation(root, job), ready))
+            results.extend(pool.map(
+                lambda job: _observation(root, job, sqlite_ledger=sqlite_ledger, max_model_calls=shared_call_cap),
+                ready,
+            ))
     order = {(n, c): i for i, (n, c, _) in enumerate(jobs)}
     return sorted(results, key=lambda r: order[r["image"], r["condition"]])
 

@@ -117,6 +117,13 @@ class ModelEndpoint(StrictModel):
     max_input_tokens: int = Field(default=32768, ge=128, le=2000000)
     image_input_token_reservation: int = Field(default=8192, ge=1, le=2000000)
     timeout_seconds: int = Field(default=60, ge=1, le=600)
+    cached_input_usd_per_million: float | None = Field(default=None, ge=0, exclude_if=lambda v: v is None)
+    cache_write_usd_per_million: float | None = Field(default=None, ge=0, exclude_if=lambda v: v is None)
+    batch_discount: float = Field(default=1.0, gt=0, le=1.0, exclude_if=lambda v: v == 1.0)
+    provider_dialect: Literal["openai", "anthropic", "gemini"] = Field(default="openai", exclude_if=lambda v: v == "openai")
+    transport_mode: Literal["sync", "async_pool", "batch_public"] = Field(default="sync", exclude_if=lambda v: v == "sync")
+    max_concurrency: int = Field(default=1, ge=1, le=64, exclude_if=lambda v: v == 1)
+    ledger_backend: Literal["json-v1", "sqlite-wal-v1"] = Field(default="json-v1", exclude_if=lambda v: v == "json-v1")
 
 
 class SourcesConfig(StrictModel):

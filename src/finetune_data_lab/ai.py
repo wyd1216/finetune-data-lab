@@ -16,19 +16,27 @@ import logging
 import math
 import os
 import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 from urllib.parse import urlsplit
 
 import httpx
 from PIL import Image
 from pydantic import BaseModel, ValidationError
 
+from .ledger_sqlite import LedgerBudgetError, SQLiteLedger
 from .models import ImageRef, ModelEndpoint, Settings
 from .inference import InferenceRole, endpoint_role
 
 logger = logging.getLogger(__name__)
+
+_DIALECT_FRAMING_TOKENS = {
+    "openai": (256, 16),
+    "anthropic": (384, 24),
+    "gemini": (256, 16),
+}
 
 
 class ConfigurationError(ValueError):
@@ -63,6 +71,149 @@ def _write_json(path: Path, value: Any) -> None:
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def _strict_nonneg_int(value: Any, label: str) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{label} must be a non-negative integer")
+    return value
+
+
+def _validate_endpoint_pricing(endpoint: ModelEndpoint) -> None:
+    for name in ("input_usd_per_million", "output_usd_per_million", "batch_discount"):
+        val = getattr(endpoint, name)
+        if not math.isfinite(val):
+            raise ConfigurationError(f"Endpoint {name} must be finite")
+    for name in ("cached_input_usd_per_million", "cache_write_usd_per_million"):
+        val = getattr(endpoint, name)
+        if val is not None and not math.isfinite(val):
+            raise ConfigurationError(f"Endpoint {name} must be finite")
+
+
+def reconcile_provider_usage(usage: Any, endpoint: ModelEndpoint) -> dict[str, Any]:
+    """Compute exact provider-dialect token counts and USD cost from reported usage.
+
+    Raises ``ValueError`` for malformed, negative, bool, or inconsistent counts
+    (including ``cached_tokens > prompt_tokens`` or dialect mismatches) so callers
+    never apply silent fallbacks or optimistic refunds.
+    """
+    if not isinstance(usage, dict):
+        raise ValueError("Usage payload must be a dict")
+    _validate_endpoint_pricing(endpoint)
+
+    has_openai = "prompt_tokens" in usage or "completion_tokens" in usage
+    has_anthropic = "input_tokens" in usage or "output_tokens" in usage
+
+    use_anthropic = endpoint.provider_dialect == "anthropic" or (has_anthropic and not has_openai)
+    if use_anthropic:
+        if endpoint.provider_dialect == "anthropic" and has_openai and not has_anthropic:
+            raise ValueError("Anthropic endpoint received OpenAI prompt_tokens usage format")
+        inp = _strict_nonneg_int(usage.get("input_tokens"), "input_tokens")
+        out = _strict_nonneg_int(usage.get("output_tokens"), "output_tokens")
+        cache_write = (
+            _strict_nonneg_int(usage["cache_creation_input_tokens"], "cache_creation_input_tokens")
+            if "cache_creation_input_tokens" in usage
+            else 0
+        )
+        cache_read = (
+            _strict_nonneg_int(usage["cache_read_input_tokens"], "cache_read_input_tokens")
+            if "cache_read_input_tokens" in usage
+            else 0
+        )
+        write_rate = (
+            endpoint.cache_write_usd_per_million
+            if endpoint.cache_write_usd_per_million is not None
+            else 1.25 * endpoint.input_usd_per_million
+        )
+        read_rate = (
+            endpoint.cached_input_usd_per_million
+            if endpoint.cached_input_usd_per_million is not None
+            else endpoint.input_usd_per_million
+        )
+        cost_usd = (
+            (
+                inp * endpoint.input_usd_per_million
+                + cache_write * write_rate
+                + cache_read * read_rate
+                + out * endpoint.output_usd_per_million
+            )
+            / 1_000_000
+            * endpoint.batch_discount
+        )
+        return {
+            "reconciled": True,
+            "dialect": "anthropic",
+            "input_tokens": inp + cache_write + cache_read,
+            "uncached_input_tokens": inp,
+            "cached_input_tokens": cache_read,
+            "cache_write_tokens": cache_write,
+            "output_tokens": out,
+            "cost_usd": cost_usd,
+        }
+
+    inp = _strict_nonneg_int(usage.get("prompt_tokens"), "prompt_tokens")
+    out = _strict_nonneg_int(usage.get("completion_tokens"), "completion_tokens")
+    details = usage.get("prompt_tokens_details")
+    if details is None:
+        cached = 0
+    elif not isinstance(details, dict):
+        raise ValueError("prompt_tokens_details must be a dict")
+    elif "cached_tokens" in details:
+        cached = _strict_nonneg_int(details["cached_tokens"], "cached_tokens")
+    else:
+        cached = 0
+    if cached > inp:
+        raise ValueError("cached_tokens cannot exceed prompt_tokens")
+    uncached = inp - cached
+    cached_rate = (
+        endpoint.cached_input_usd_per_million
+        if endpoint.cached_input_usd_per_million is not None
+        else endpoint.input_usd_per_million
+    )
+    cost_usd = (
+        (
+            uncached * endpoint.input_usd_per_million
+            + cached * cached_rate
+            + out * endpoint.output_usd_per_million
+        )
+        / 1_000_000
+        * endpoint.batch_discount
+    )
+    return {
+        "reconciled": True,
+        "dialect": endpoint.provider_dialect,
+        "input_tokens": inp,
+        "uncached_input_tokens": uncached,
+        "cached_input_tokens": cached,
+        "cache_write_tokens": 0,
+        "output_tokens": out,
+        "cost_usd": cost_usd,
+    }
+
+
+def estimate_text_tokens(text_body: dict[str, Any], dialect: str = "openai") -> int:
+    """Conservative offline UTF-8/CJK token upper bound; never downloads tokenizers.
+
+    Byte-level BPE tokenizers emit at most 1 token per UTF-8 byte; adding a 25%
+    margin on multibyte (CJK/Unicode) bytes plus dialect framing overhead keeps
+    reservations >= actual usage without any network call.
+    """
+    raw = _canonical(text_body)
+    utf8_bytes = len(raw.encode("utf-8"))
+    non_ascii_bytes = sum(len(ch.encode("utf-8")) for ch in raw if ord(ch) > 127)
+    base_overhead, per_message = _DIALECT_FRAMING_TOKENS.get(dialect, (256, 16))
+    messages = text_body.get("messages", [])
+    msg_count = len(messages) if isinstance(messages, list) else 0
+    return utf8_bytes + math.ceil(non_ascii_bytes * 0.25) + base_overhead + per_message * msg_count
+
+
+def estimate_request_tokens(text_body: dict[str, Any], image_count: int, endpoint: ModelEndpoint) -> int:
+    """Conservative offline input-token reservation including configured image tokens."""
+    if type(image_count) is not int or image_count < 0:
+        raise ValueError("image_count must be a non-negative integer")
+    return estimate_text_tokens(text_body, endpoint.provider_dialect) + (
+        image_count * endpoint.image_input_token_reservation
+    )
 
 
 class _Ledger:
@@ -106,8 +257,13 @@ class _Ledger:
     def reserve(self, role: str, endpoint: ModelEndpoint, request_hash: str) -> int:
         if self.settings.max_cost_usd is None:
             raise ConfigurationError("Set a positive max_cost_usd before paid inference")
+        _validate_endpoint_pricing(endpoint)
         inp, out = endpoint.max_input_tokens, endpoint.max_output_tokens
-        cost = (inp * endpoint.input_usd_per_million + out * endpoint.output_usd_per_million) / 1_000_000
+        cost = (
+            (inp * endpoint.input_usd_per_million + out * endpoint.output_usd_per_million)
+            / 1_000_000
+            * endpoint.batch_discount
+        )
         with self.locked() as data:
             totals = self.totals(data)
             if data["accounting_violation"]:
@@ -122,29 +278,41 @@ class _Ledger:
             data["attempts"].append({
                 "role": role, "request_hash": request_hash, "status": "reserved",
                 "input_tokens": inp, "output_tokens": out, "cost_usd": cost,
+                "reconciled": False,
             })
             _write_json(self.path, data)
             return attempt
 
-    def reconcile(self, attempt: int, endpoint: ModelEndpoint, usage: Any) -> None:
+    def reconcile(self, attempt: int, endpoint: ModelEndpoint, usage: Any) -> dict[str, Any] | None:
         # Missing/invalid usage (including transport failure) retains the complete
         # reservation. No optimistic refund is made for HTTP errors or timeouts.
         if not isinstance(usage, dict):
-            return
-        inp, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
-        if any(type(x) is not int or x < 0 for x in (inp, out)):
-            return
+            return None
+        try:
+            reconciled = reconcile_provider_usage(usage, endpoint)
+        except ValueError as exc:
+            logger.warning("Ignoring invalid provider usage payload (%s); reservation retained", exc)
+            return None
+        inp, out = reconciled["input_tokens"], reconciled["output_tokens"]
         with self.locked() as data:
             entry = data["attempts"][attempt]
             over = inp > entry["input_tokens"] or out > entry["output_tokens"]
-            entry.update(input_tokens=inp, output_tokens=out,
-                         cost_usd=(inp * endpoint.input_usd_per_million + out * endpoint.output_usd_per_million) / 1_000_000,
-                         status="reported")
+            entry.update(
+                input_tokens=inp,
+                output_tokens=out,
+                cached_input_tokens=reconciled["cached_input_tokens"],
+                cache_write_tokens=reconciled["cache_write_tokens"],
+                cost_usd=reconciled["cost_usd"],
+                status="reported",
+                reconciled=True,
+                provider_dialect=reconciled["dialect"],
+            )
             if over:
                 data["accounting_violation"] = True
             _write_json(self.path, data)
             if over:
                 raise BudgetExceeded("Provider usage exceeded its configured token reservation; further requests blocked")
+        return reconciled
 
 
 class _Gateway:
@@ -177,7 +345,15 @@ class _Gateway:
                             raise ModelError("Logical inference retry limit reached")
                         gateway.attempts += 1
                         response = gateway.runner._send(gateway.role, gateway.endpoint, body, gateway.request_hash)
-                    status, payload = response.status_code, response.json()
+                    status = response.status_code
+                    try:
+                        payload = response.json()
+                    except ValueError:
+                        if status >= 400:
+                            payload = {"error": {"message": f"Upstream provider returned HTTP {status} (non-JSON body)",
+                                                 "type": "provider_error"}}
+                        else:
+                            raise ModelError(f"Upstream provider returned non-JSON response (HTTP {status})") from None
                     if status >= 400:
                         payload = {"error": {"message": f"Upstream provider returned HTTP {status}",
                                              "type": "provider_error"}}
@@ -186,6 +362,7 @@ class _Gateway:
                     # Non-retryable status stops the SDK; the original typed error
                     # is raised outside its exception/logging machinery.
                     status = 400
+                    payload = {"error": {"message": f"{type(exc).__name__}", "type": "gateway_error"}}
                 encoded = _canonical(payload).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
@@ -198,7 +375,11 @@ class _Gateway:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
         return self
@@ -210,20 +391,43 @@ class _Gateway:
 
 
 class ModelRunner:
-    def __init__(self, settings: Settings, root: Path, *, transport: httpx.BaseTransport | None = None):
+    def __init__(
+        self,
+        settings: Settings,
+        root: Path,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        sqlite_ledger: SQLiteLedger | None = None,
+    ):
         self.settings, self.root = settings, Path(root)
         self.cache = self.root / "model_cache"
         self.ledger = _Ledger(settings, self.root)
+        self._sqlite_ledger: SQLiteLedger | None = sqlite_ledger
+        self._owned_sqlite_ledger = False
+        if self._sqlite_ledger is None:
+            endpoints = (settings.generator, settings.judge)
+            if any(ep is not None and ep.ledger_backend == "sqlite-wal-v1" for ep in endpoints):
+                self._sqlite_ledger = SQLiteLedger(
+                    self.root / "model_ledger.db",
+                    max_model_calls=settings.max_model_calls,
+                    max_total_tokens=settings.max_total_tokens,
+                    max_cost_usd=settings.max_cost_usd,
+                )
+                self._owned_sqlite_ledger = True
         self.client = httpx.Client(transport=transport, follow_redirects=False, trust_env=False)
         self._cache_hits = 0
 
     @property
     def stats(self) -> dict:
+        if self._sqlite_ledger is not None:
+            return self._sqlite_ledger.summary()
         with self.ledger.locked() as data:
             return {**self.ledger.totals(data), "cache_hits": self._cache_hits}
 
     def close(self) -> None:
         self.client.close()
+        if self._owned_sqlite_ledger and self._sqlite_ledger is not None:
+            self._sqlite_ledger.close()
 
     def _endpoint(self, role: str) -> ModelEndpoint:
         try:
@@ -233,8 +437,7 @@ class ModelRunner:
         endpoint = getattr(self.settings, family)
         if endpoint is None:
             raise ConfigurationError(f"Configure the {role} endpoint")
-        if not all(math.isfinite(x) for x in (endpoint.input_usd_per_million, endpoint.output_usd_per_million)):
-            raise ConfigurationError("Endpoint token prices must be finite")
+        _validate_endpoint_pricing(endpoint)
         parsed = urlsplit(endpoint.base_url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ConfigurationError("Endpoint must be an HTTP(S) base URL without embedded credentials or query strings")
@@ -260,6 +463,57 @@ class ModelRunner:
             encoded.append(f"data:{mime};base64,{base64.b64encode(content).decode()}")
         return encoded
 
+    def _reserve_ledger(self, role: str, endpoint: ModelEndpoint, request_hash: str) -> int | str:
+        if self._sqlite_ledger is not None:
+            inp, out = endpoint.max_input_tokens, endpoint.max_output_tokens
+            cost = (
+                (inp * endpoint.input_usd_per_million + out * endpoint.output_usd_per_million)
+                / 1_000_000
+                * endpoint.batch_discount
+            )
+            req_id = f"{request_hash}:{uuid.uuid4().hex}"
+            try:
+                return self._sqlite_ledger.reserve(
+                    role=role,
+                    request_hash=request_hash,
+                    request_id=req_id,
+                    reserved_input_tokens=inp,
+                    reserved_output_tokens=out,
+                    reserved_cost_usd=cost,
+                    provider_dialect=endpoint.provider_dialect,
+                )
+            except LedgerBudgetError as exc:
+                raise BudgetExceeded(str(exc)) from None
+            except ValueError as exc:
+                raise ConfigurationError(str(exc)) from None
+        return self.ledger.reserve(role, endpoint, request_hash)
+
+    def _reconcile_ledger(self, attempt: int | str, endpoint: ModelEndpoint, usage: Any) -> dict[str, Any] | None:
+        if self._sqlite_ledger is not None:
+            if not isinstance(usage, dict):
+                return None
+            try:
+                reconciled = reconcile_provider_usage(usage, endpoint)
+            except ValueError as exc:
+                logger.warning("Ignoring invalid provider usage payload (%s); reservation retained", exc)
+                return None
+            try:
+                self._sqlite_ledger.reconcile(
+                    str(attempt),
+                    actual_input_tokens=reconciled["input_tokens"],
+                    actual_output_tokens=reconciled["output_tokens"],
+                    actual_cost_usd=reconciled["cost_usd"],
+                    cached_input_tokens=reconciled["cached_input_tokens"],
+                    cache_write_tokens=reconciled["cache_write_tokens"],
+                    usage=usage,
+                    usage_known=True,
+                    provider_dialect=reconciled["dialect"],
+                )
+            except LedgerBudgetError as exc:
+                raise BudgetExceeded(str(exc)) from None
+            return reconciled
+        return self.ledger.reconcile(int(attempt), endpoint, usage)
+
     def _send(self, role: str, endpoint: ModelEndpoint, body: dict, request_hash: str) -> httpx.Response:
         if self.settings.max_cost_usd is None:
             raise ConfigurationError("Set a positive max_cost_usd before paid inference")
@@ -269,7 +523,14 @@ class ModelRunner:
         if body.get("model") != endpoint.model or body.get("stream"):
             raise ModelError("Unexpected provider model or streaming request")
         # Bound the endpoint request, including SDK-generated schema instructions.
-        body["max_tokens"] = min(body.get("max_tokens", endpoint.max_output_tokens), endpoint.max_output_tokens)
+        if endpoint.provider_dialect == "gemini":
+            body["maxOutputTokens"] = min(
+                body.get("maxOutputTokens", endpoint.max_output_tokens),
+                endpoint.max_output_tokens,
+            )
+            body.pop("temperature", None)
+        else:
+            body["max_tokens"] = min(body.get("max_tokens", endpoint.max_output_tokens), endpoint.max_output_tokens)
         text_body = json.loads(_canonical(body))
         image_count = 0
         for message in text_body.get("messages", []):
@@ -281,10 +542,9 @@ class ModelRunner:
                             raise ModelError("Inference images must be validated local PNG/JPEG data URLs")
                         part["image_url"] = {"url": "<image>"}
                         image_count += 1
-        text_bound = len(_canonical(text_body).encode()) + 1024
-        if text_bound + image_count * endpoint.image_input_token_reservation > endpoint.max_input_tokens:
+        if estimate_request_tokens(text_body, image_count, endpoint) > endpoint.max_input_tokens:
             raise ModelError("Prompt exceeds configured conservative max_input_tokens reservation")
-        attempt = self.ledger.reserve(role, endpoint, request_hash)
+        attempt = self._reserve_ledger(role, endpoint, request_hash)
         try:
             response = self.client.post(endpoint.base_url.rstrip("/") + "/chat/completions", json=body,
                                         headers={"Authorization": f"Bearer {key}"}, timeout=endpoint.timeout_seconds)
@@ -294,7 +554,7 @@ class ModelRunner:
             payload = response.json()
         except ValueError:
             payload = {}
-        self.ledger.reconcile(attempt, endpoint, payload.get("usage") if isinstance(payload, dict) else None)
+        self._reconcile_ledger(attempt, endpoint, payload.get("usage") if isinstance(payload, dict) else None)
         return response
 
     @staticmethod
@@ -306,9 +566,48 @@ class ModelRunner:
         # strict=True prevents e.g. a judge's "false" string becoming a pass.
         return schema.model_validate(value, strict=True)
 
+    @staticmethod
+    def _build_chat_body(
+        endpoint: ModelEndpoint,
+        system: str,
+        user: str,
+        schema: type[BaseModel],
+        image_urls: list[str],
+    ) -> dict[str, Any]:
+        content: list[dict[str, Any]] = [{"type": "text", "text": user}]
+        content.extend({"type": "image_url", "image_url": {"url": x}} for x in image_urls)
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": schema.__name__,
+                "strict": True,
+                "schema": schema.model_json_schema(),
+            },
+        }
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
+        if endpoint.provider_dialect == "gemini":
+            return {
+                "model": endpoint.model,
+                "maxOutputTokens": endpoint.max_output_tokens,
+                "thinkingConfig": {"thinkingLevel": "low"},
+                "messages": messages,
+                "response_format": response_format,
+            }
+        return {
+            "model": endpoint.model,
+            "temperature": 0,
+            "max_tokens": endpoint.max_output_tokens,
+            "messages": messages,
+            "response_format": response_format,
+        }
+
     def structured(self, role: InferenceRole, system: str, user: str,
                    schema: type[BaseModel], images: list[ImageRef] | None = None) -> BaseModel:
         endpoint = self._endpoint(role)
+        if endpoint.transport_mode == "batch_public":
+            raise ConfigurationError(
+                "transport_mode='batch_public' requires calling batch_api explicitly with data_scope='public-unrestricted'"
+            )
         if self.settings.backend not in ("data_designer", "openai"):
             raise ConfigurationError("ModelRunner supports only data_designer/openai; use the configured runner factory")
         image_urls = self._images(images or [])
@@ -324,6 +623,8 @@ class ModelRunner:
                 cache_file.unlink(missing_ok=True)
             else:
                 self._cache_hits += 1
+                if self._sqlite_ledger is not None:
+                    self._sqlite_ledger.increment_cache_hit(request_hash=request_hash)
                 return result
         if self.settings.max_cost_usd is None:
             raise ConfigurationError("Set a positive max_cost_usd before paid inference")
@@ -336,13 +637,78 @@ class ModelRunner:
         _write_json(cache_file, result.model_dump(mode="json"))
         return result
 
+    async def structured_batch_async(
+        self,
+        items: Sequence[dict[str, Any]],
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> list[dict[str, Any]]:
+        """Execute multiple structured requests via AsyncPooledTransport (requires SQLiteLedger)."""
+        from .async_transport import AsyncPooledTransport
+
+        if self._sqlite_ledger is None:
+            raise ConfigurationError(
+                "transport_mode='async_pool' requires a transactional SQLiteLedger "
+                "(set ledger_backend='sqlite-wal-v1' or pass sqlite_ledger=...)"
+            )
+        if not items:
+            return []
+        prepared = []
+        role0 = items[0]["role"]
+        endpoint = self._endpoint(role0)
+        for item in items:
+            role = item["role"]
+            ep = self._endpoint(role)
+            if ep != endpoint:
+                raise ConfigurationError("structured_batch_async items must share a single endpoint configuration")
+            schema = item["schema"]
+            imgs = self._images(item.get("images") or [])
+            fp = {
+                "version": 1,
+                "settings": self.settings.model_dump(mode="json"),
+                "role": role,
+                "system": item["system"],
+                "user": item["user"],
+                "schema": schema.model_json_schema(),
+                "images": [x.sha256 for x in item.get("images") or []],
+            }
+            req_hash = _hash(fp)
+            body = self._build_chat_body(ep, item["system"], item["user"], schema, imgs)
+            prepared.append({"role": role, "body": body, "request_hash": req_hash, "schema": schema})
+
+        async with AsyncPooledTransport(
+            endpoint,
+            self._sqlite_ledger,
+            max_concurrency=endpoint.max_concurrency,
+            transport=transport,
+            max_retries=self.settings.retries,
+        ) as pool:
+            raw_results = await pool.post_many(prepared)
+
+        out = []
+        for spec, res in zip(prepared, raw_results, strict=True):
+            if res["error"] is not None:
+                out.append({"index": res["index"], "result": None, "error": res["error"]})
+                continue
+            resp = res["response"]
+            if resp.status_code >= 400:
+                out.append({
+                    "index": res["index"],
+                    "result": None,
+                    "error": ModelError(f"Provider request failed (HTTP {resp.status_code})"),
+                })
+                continue
+            try:
+                payload = resp.json()
+                parsed = self._parse(payload["choices"][0]["message"]["content"], spec["schema"])
+            except (ValueError, KeyError, IndexError, TypeError, ValidationError) as exc:
+                out.append({"index": res["index"], "result": None, "error": ModelError(type(exc).__name__)})
+            else:
+                out.append({"index": res["index"], "result": parsed, "error": None})
+        return out
+
     def _openai(self, role, endpoint, system, user, schema, image_urls, request_hash):
-        content = [{"type": "text", "text": user}]
-        content.extend({"type": "image_url", "image_url": {"url": x}} for x in image_urls)
-        body = {"model": endpoint.model, "temperature": 0, "max_tokens": endpoint.max_output_tokens,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
-                "response_format": {"type": "json_schema", "json_schema": {"name": schema.__name__,
-                                    "strict": True, "schema": schema.model_json_schema()}}}
+        body = self._build_chat_body(endpoint, system, user, schema, image_urls)
         for attempt in range(self.settings.retries + 1):
             try:
                 response = self._send(role, endpoint, body, request_hash)

@@ -623,3 +623,41 @@ def process_record(record: EvidenceRecord, task: TaskSpec, settings: Settings, r
         event.setdefault("checks", []).append(decision)
         checkpoint(index)
     return event
+
+
+def phase_contract_v2() -> dict:
+    """Additive v2 semantic contract for case_phase rules without mutating v1 fingerprints."""
+    from . import case_phase
+    from .ledger_sqlite import semantic_contract_v2
+
+    rules = {
+        "patterns": case_phase._PATTERNS_V2,
+        "citation_pattern": case_phase._CITATION_PATTERN,
+        "whole_pretreatment_pattern": case_phase._WHOLE_PRETREATMENT.pattern,
+        "policies": list(case_phase._POLICIES),
+    }
+    return semantic_contract_v2(
+        contract_version=case_phase.CASE_PHASE_VERSION,
+        rules=rules,
+        impl_paths=(Path(case_phase.__file__),),
+    )
+
+
+def pipeline_contracts_v2(
+    settings: Settings,
+    *,
+    source_policy_version: str | None = None,
+) -> dict:
+    """Return decoupled v2 semantic contracts for active pipeline gates (opt-in helper)."""
+    contracts: dict = {}
+    if settings.sources.pmc_collection_mode == "paged":
+        from .collection_state import collection_contract_v2
+        contracts["collection_contract_v2"] = collection_contract_v2(
+            source_policy_version=source_policy_version
+        )
+    if settings.figure_policy != "off":
+        from .figure_gate import figure_gate_contract_v2
+        contracts["figure_contract_v2"] = figure_gate_contract_v2()
+    if settings.qa_contract != "legacy":
+        contracts["phase_contract_v2"] = phase_contract_v2()
+    return contracts

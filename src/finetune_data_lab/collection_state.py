@@ -365,3 +365,24 @@ def write_receipt(root: Path, state: dict) -> dict:
     result = build_receipt(state)
     write_json(root / RECEIPT_FILE, result)
     return result
+
+
+def collection_contract_v2(*, source_policy_version: str | None = None) -> dict:
+    """Additive v2 semantic contract decoupling rule changes from cosmetic source edits.
+
+    Leaves v1 ``implementation_fingerprint()`` and ``verify_receipt()`` untouched.
+    """
+    from .ledger_sqlite import semantic_contract_v2
+
+    directory = Path(__file__).parent
+    rules = {
+        "state_file": STATE_FILE,
+        "receipt_file": RECEIPT_FILE,
+        "stop_reasons": sorted(STOP_REASONS),
+        "source_policy_version": source_policy_version,
+    }
+    return semantic_contract_v2(
+        contract_version="pmc-collection-state-2",
+        rules=rules,
+        impl_paths=(directory / "collection_state.py", directory / "sources.py"),
+    )

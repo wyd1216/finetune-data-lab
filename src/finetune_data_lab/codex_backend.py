@@ -41,34 +41,40 @@ def strict_schema(schema: dict) -> dict:
 
 
 class CodexRunner:
-    def __init__(self, settings: Settings, root: Path):
+    sqlite_ledger = None
+
+    def __init__(self, settings: Settings, root: Path, *, sqlite_ledger=None):
         self.settings = settings
         self.root = Path(root)
         self.cache = self.root / "agent_cache"
         self.cache.mkdir(parents=True, exist_ok=True)
+        self.sqlite_ledger = sqlite_ledger
         self.ledger_path = self.root / "codex_usage.json"
-        try:
-            self.ledger = read_json(self.ledger_path) if self.ledger_path.exists() else {
-            "backend": "codex", "model_calls": 0, "total_tokens": 0,
-            "cache_hits": 0, "attempts": [], "cost_usd": None,
-            "token_limit_semantics": "Stop before next invocation after reported usage reaches limit; not a per-turn token cap",
-            }
-        except (OSError, ValueError):
-            raise ConfigurationError("Cannot read Codex usage ledger") from None
-        if not isinstance(self.ledger, dict):
-            raise ConfigurationError("Invalid Codex usage ledger")
-        for name in ("model_calls", "total_tokens", "cache_hits"):
-            if type(self.ledger.get(name)) is not int or self.ledger[name] < 0:
+        if self.sqlite_ledger is not None:
+            self._init_sqlite_ledger()
+        else:
+            try:
+                self.ledger = read_json(self.ledger_path) if self.ledger_path.exists() else {
+                "backend": "codex", "model_calls": 0, "total_tokens": 0,
+                "cache_hits": 0, "attempts": [], "cost_usd": None,
+                "token_limit_semantics": "Stop before next invocation after reported usage reaches limit; not a per-turn token cap",
+                }
+            except (OSError, ValueError):
+                raise ConfigurationError("Cannot read Codex usage ledger") from None
+            if not isinstance(self.ledger, dict):
                 raise ConfigurationError("Invalid Codex usage ledger")
-        if (not isinstance(self.ledger.get("attempts"), list) or
-                any(not isinstance(item, dict) for item in self.ledger["attempts"])):
-            raise ConfigurationError("Invalid Codex attempt ledger")
-        # An abruptly killed parent cannot report the child turn's usage.
-        for pending in self.ledger["attempts"]:
-            if pending.get("status") == "started" and not pending.get("accounted"):
-                self._account_usage(pending, "")
-                pending["status"] = "interrupted_unknown_usage"
-        write_json(self.ledger_path, self.ledger)
+            for name in ("model_calls", "total_tokens", "cache_hits"):
+                if type(self.ledger.get(name)) is not int or self.ledger[name] < 0:
+                    raise ConfigurationError("Invalid Codex usage ledger")
+            if (not isinstance(self.ledger.get("attempts"), list) or
+                    any(not isinstance(item, dict) for item in self.ledger["attempts"])):
+                raise ConfigurationError("Invalid Codex attempt ledger")
+            # An abruptly killed parent cannot report the child turn's usage.
+            for pending in self.ledger["attempts"]:
+                if pending.get("status") == "started" and not pending.get("accounted"):
+                    self._account_usage(pending, "")
+                    pending["status"] = "interrupted_unknown_usage"
+            write_json(self.ledger_path, self.ledger)
         if not shutil.which(settings.codex_command):
             raise ConfigurationError("Codex CLI not found; install Codex and run codex login")
         result = subprocess.run([settings.codex_command, "--version"], capture_output=True,
@@ -77,9 +83,70 @@ class CodexRunner:
             raise ConfigurationError("Codex CLI version check failed")
         self.version = result.stdout.strip()
 
-    def _account_usage(self, entry, stdout):
-        if entry.get("accounted"):
-            return
+    def _init_sqlite_ledger(self) -> None:
+        from .ledger_sqlite import LedgerBudgetError
+
+        # Account any interrupted reservations belonging to this runner's root once.
+        prefix = f"codex:{self.root.resolve()}:"
+        for row in self.sqlite_ledger.list_reservations(status="reserved"):
+            if row["request_id"].startswith(prefix):
+                try:
+                    self.sqlite_ledger.reconcile(
+                        row["request_id"],
+                        actual_input_tokens=self.settings.codex_unknown_usage_tokens,
+                        actual_output_tokens=0,
+                        actual_cost_usd=0.0,
+                        usage_known=False,
+                        provider_dialect="codex",
+                        reason="interrupted_unknown_usage",
+                        check_over_reservation=False,
+                    )
+                except LedgerBudgetError:
+                    pass
+        self._refresh_sqlite_view()
+
+    def _refresh_sqlite_view(self) -> None:
+        summary = self.sqlite_ledger.summary()
+        prefix = f"codex:{self.root.resolve()}:"
+        attempts = []
+        for row in self.sqlite_ledger.list_reservations():
+            if not row["request_id"].startswith(prefix):
+                continue
+            usage_list = []
+            if row.get("usage_json"):
+                parsed = json.loads(row["usage_json"])
+                if isinstance(parsed, list):
+                    usage_list = parsed
+            attempts.append({
+                "request": row["request_hash"],
+                "role": row["role"],
+                "attempt": 0,
+                "status": row["reason"] or ("started" if row["status"] == "reserved" else "complete"),
+                "accounted": row["status"] == "reconciled",
+                "usage_known": bool(row["usage_known"]) if row["usage_known"] is not None else False,
+                "usage": usage_list,
+                **({"conservative_token_charge": row["actual_input_tokens"]}
+                   if row["status"] == "reconciled" and row["usage_known"] == 0 else {}),
+            })
+        self.ledger = {
+            "backend": "codex",
+            "model_calls": summary["model_calls"],
+            "total_tokens": summary["total_tokens"],
+            "cache_hits": summary["cache_hits"],
+            "unknown_usage_attempts": summary["unknown_usage_attempts"],
+            "attempts": attempts,
+            "cost_usd": None,
+            "ledger_backend": "sqlite-wal-v1",
+            "token_limit_semantics": "Stop before next invocation after reported usage reaches limit; not a per-turn token cap",
+        }
+
+    def _persist_ledger(self) -> None:
+        if self.sqlite_ledger is None:
+            write_json(self.ledger_path, self.ledger)
+        else:
+            self._refresh_sqlite_view()
+
+    def _parse_stdout_usage(self, stdout: str) -> list[dict]:
         usage_list = []
         for line in stdout.splitlines():
             try:
@@ -94,6 +161,12 @@ class CodexRunner:
             values = [usage.get("input_tokens"), usage.get("output_tokens")]
             if all(type(value) is int and value >= 0 for value in values):
                 usage_list.append(usage)
+        return usage_list
+
+    def _account_usage(self, entry, stdout):
+        if entry.get("accounted"):
+            return
+        usage_list = self._parse_stdout_usage(stdout)
         entry["usage_known"] = bool(usage_list)
         if usage_list:
             entry["usage"] = usage_list
@@ -107,6 +180,8 @@ class CodexRunner:
 
     @property
     def stats(self):
+        if self.sqlite_ledger is not None:
+            self._refresh_sqlite_view()
         usage = [u for attempt in self.ledger["attempts"] for u in attempt.get("usage", [])]
         return {k: v for k, v in self.ledger.items() if k != "attempts"} | {
             "input_tokens": sum(u["input_tokens"] for u in usage),
@@ -136,6 +211,8 @@ class CodexRunner:
 
     def structured(self, role: str, system: str, user: str,
                    schema: type[BaseModel], images: list[ImageRef] | None = None) -> BaseModel:
+        from .ledger_sqlite import LedgerBudgetError
+
         family = endpoint_role(role)
         images = images or []
         # Check image content on cache hits as well as actual invocations.
@@ -152,8 +229,12 @@ class CodexRunner:
         cached = self.cache / f"{key}.json"
         if cached.exists():
             result = schema.model_validate(read_json(cached), strict=True)
-            self.ledger["cache_hits"] += 1
-            write_json(self.ledger_path, self.ledger)
+            if self.sqlite_ledger is not None:
+                self.sqlite_ledger.increment_cache_hit(request_hash=key)
+                self._refresh_sqlite_view()
+            else:
+                self.ledger["cache_hits"] += 1
+                write_json(self.ledger_path, self.ledger)
             return result
         prompt = ("You are an isolated data-engineering inference worker. Return only the JSON "
                   "required by the provided schema. Do not use tools, browse, read files, modify "
@@ -163,14 +244,39 @@ class CodexRunner:
                   "\n\nINPUT DATA:\n" + user)
         last_error = ""
         for attempt in range(self.settings.retries + 1):
-            if self.ledger["model_calls"] >= self.settings.max_model_calls:
-                raise BudgetExceeded("Codex invocation limit reached")
-            if self.ledger["total_tokens"] >= self.settings.max_total_tokens:
-                raise BudgetExceeded("Codex reported token limit reached")
-            entry = {"request": key, "role": role, "attempt": attempt, "status": "started"}
-            self.ledger["attempts"].append(entry)
-            self.ledger["model_calls"] += 1
-            write_json(self.ledger_path, self.ledger)
+            sqlite_req_id = None
+            if self.sqlite_ledger is not None:
+                sqlite_req_id = f"codex:{self.root.resolve()}:{key}:{attempt}:{os.urandom(4).hex()}"
+                try:
+                    self.sqlite_ledger.reserve(
+                        role=role,
+                        request_hash=key,
+                        request_id=sqlite_req_id,
+                        reserved_input_tokens=0,
+                        reserved_output_tokens=0,
+                        reserved_cost_usd=0.0,
+                        max_model_calls=self.settings.max_model_calls,
+                        max_total_tokens=self.settings.max_total_tokens,
+                        max_cost_usd=None,
+                        provider_dialect="codex",
+                        require_cost_limit=False,
+                        allow_token_overflow_on_zero_reservation=True,
+                    )
+                except LedgerBudgetError as exc:
+                    msg = str(exc)
+                    if "calls" in msg:
+                        raise BudgetExceeded("Codex invocation limit reached") from None
+                    raise BudgetExceeded("Codex reported token limit reached") from None
+                entry = {"request": key, "role": role, "attempt": attempt, "status": "started"}
+            else:
+                if self.ledger["model_calls"] >= self.settings.max_model_calls:
+                    raise BudgetExceeded("Codex invocation limit reached")
+                if self.ledger["total_tokens"] >= self.settings.max_total_tokens:
+                    raise BudgetExceeded("Codex reported token limit reached")
+                entry = {"request": key, "role": role, "attempt": attempt, "status": "started"}
+                self.ledger["attempts"].append(entry)
+                self.ledger["model_calls"] += 1
+                write_json(self.ledger_path, self.ledger)
             with tempfile.TemporaryDirectory(prefix="agent-", dir=self.root) as temporary:
                 directory = Path(temporary)
                 # Blind judge cannot inspect report files: only attached images live here.
@@ -192,18 +298,51 @@ class CodexRunner:
                                                start_new_session=True)
                 except OSError:
                     entry["status"] = "startup_failed"
-                    write_json(self.ledger_path, self.ledger)
+                    if self.sqlite_ledger is not None:
+                        self.sqlite_ledger.reconcile(
+                            sqlite_req_id,
+                            actual_input_tokens=0,
+                            actual_output_tokens=0,
+                            actual_cost_usd=0.0,
+                            usage_known=True,
+                            provider_dialect="codex",
+                            reason="startup_failed",
+                            check_over_reservation=False,
+                        )
+                        self._refresh_sqlite_view()
+                    else:
+                        write_json(self.ledger_path, self.ledger)
                     raise ModelError("Could not start Codex CLI") from None
                 stdout = ""
+                reconciled_sqlite = False
                 try:
                     stdout, stderr = process.communicate(prompt, timeout=self.settings.codex_timeout_seconds)
-                    self._account_usage(entry, stdout)
+                    if self.sqlite_ledger is None:
+                        self._account_usage(entry, stdout)
                     if process.returncode != 0 or not output_path.exists():
                         # Avoid echoing subprocess stderr, which may contain account/config details.
                         raise ModelError(f"Codex failed (exit {process.returncode}); check codex login status and network")
                     result = schema.model_validate_json(output_path.read_text(encoding="utf-8"), strict=True)
                     entry["status"] = "complete"
-                    write_json(self.ledger_path, self.ledger)
+                    if self.sqlite_ledger is not None:
+                        usage_list = self._parse_stdout_usage(stdout)
+                        inp = sum(u["input_tokens"] for u in usage_list) if usage_list else self.settings.codex_unknown_usage_tokens
+                        out = sum(u["output_tokens"] for u in usage_list) if usage_list else 0
+                        self.sqlite_ledger.reconcile(
+                            sqlite_req_id,
+                            actual_input_tokens=inp,
+                            actual_output_tokens=out,
+                            actual_cost_usd=0.0,
+                            usage=usage_list if usage_list else None,
+                            usage_known=bool(usage_list),
+                            provider_dialect="codex",
+                            reason="complete",
+                            check_over_reservation=False,
+                        )
+                        reconciled_sqlite = True
+                        self._refresh_sqlite_view()
+                    else:
+                        write_json(self.ledger_path, self.ledger)
                     write_json(cached, result.model_dump(mode="json"))
                     return result
                 except subprocess.TimeoutExpired:
@@ -226,8 +365,26 @@ class CodexRunner:
                     last_error = str(exc) if isinstance(exc, ModelError) else "Codex returned an invalid structured response"
                     entry["status"] = "failed"
                 finally:
-                    self._account_usage(entry, stdout)
-                    write_json(self.ledger_path, self.ledger)
+                    if self.sqlite_ledger is not None:
+                        if not reconciled_sqlite:
+                            usage_list = self._parse_stdout_usage(stdout)
+                            inp = sum(u["input_tokens"] for u in usage_list) if usage_list else self.settings.codex_unknown_usage_tokens
+                            out = sum(u["output_tokens"] for u in usage_list) if usage_list else 0
+                            self.sqlite_ledger.reconcile(
+                                sqlite_req_id,
+                                actual_input_tokens=inp,
+                                actual_output_tokens=out,
+                                actual_cost_usd=0.0,
+                                usage=usage_list if usage_list else None,
+                                usage_known=bool(usage_list),
+                                provider_dialect="codex",
+                                reason=entry["status"],
+                                check_over_reservation=False,
+                            )
+                            self._refresh_sqlite_view()
+                    else:
+                        self._account_usage(entry, stdout)
+                        write_json(self.ledger_path, self.ledger)
         raise ModelError(last_error)
 
     def close(self):
