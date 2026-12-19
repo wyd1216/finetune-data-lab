@@ -5,6 +5,7 @@ import hashlib
 import io
 import math
 import re
+from collections.abc import Callable
 from pathlib import Path
 from threading import RLock
 
@@ -229,13 +230,22 @@ def exclude_benchmark_groups(records: list[EvidenceRecord], manifest: dict
 def group_and_split(records: list[EvidenceRecord], seed: int = 42,
                     ratios: tuple[float, float, float] = (0.8, 0.1, 0.1),
                     conflicts: list[dict] | None = None, *,
-                    image_root: Path | None = None) -> list[EvidenceRecord]:
+                    image_root: Path | None = None,
+                    stratify_by: Callable[[EvidenceRecord], str] | None = None) -> list[EvidenceRecord]:
     """Partition components, or quarantine conflicting groups when requested.
 
     Export validation uses the default strict mode. Collection pipelines can pass
     an issue list to retain valid independent groups without silently resolving
-    contradictory official splits inside a connected component.
+    contradictory official splits inside a connected component. When ``stratify_by``
+    is provided, delegate to component-preserving stratified allocation; otherwise
+    preserve the historical deterministic hash split unchanged.
     """
+    if stratify_by is not None:
+        from .stratified_split import stratified_group_and_split
+        return stratified_group_and_split(
+            records, seed=seed, ratios=ratios, conflicts=conflicts,
+            image_root=image_root, stratify_by=stratify_by,
+        )
     if len(ratios) != 3 or any(not math.isfinite(x) or x < 0 for x in ratios) or abs(sum(ratios) - 1) > 1e-8:
         raise ValueError("split ratios must be finite, nonnegative, and sum to one")
     components, inspections = _connected_components(records, image_root)
