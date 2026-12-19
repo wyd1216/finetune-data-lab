@@ -12,6 +12,7 @@ from .codex_backend import CodexRunner
 from .btxrd_quality import QUALITY_GATE_VERSION
 from .evidence_gate import check_policy, early_rejection
 from .export import publish_dataset, verify_export
+from .image_cache import inspection_cache
 from .inference import InstrumentedRunner, public_model_provenance
 from .models import AcceptedSample, EvidenceRecord, Generation, Judgment, Settings, TaskSpec
 from .quality import normalize_records, validate_qa
@@ -277,10 +278,11 @@ def _execute(description, settings, root, overrides, runner, collector, fingerpr
     started = monotonic()
     for record in records:
         validate_hf_partition(record)
-    clean, rejected = normalize_records(records, settings.cleaner)
-    normalized_record_count = len(clean)
-    records, benchmark_issues, split_issues, retained_links = partition_sources(
-        records, clean, settings, benchmark, protected)
+    with inspection_cache():
+        clean, rejected = normalize_records(records, settings.cleaner)
+        normalized_record_count = len(clean)
+        records, benchmark_issues, split_issues, retained_links = partition_sources(
+            records, clean, settings, benchmark, protected)
     rejected.extend(benchmark_issues)
     records = round_robin_source_groups(records)
     if settings.qa_contract != "legacy":
