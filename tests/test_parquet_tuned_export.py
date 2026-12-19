@@ -130,6 +130,7 @@ def test_write_parquet_tuned_n200_metadata_and_datasets_roundtrip(tmp_path: Path
         assert col.is_stats_set is True
     assert by_col["image.path"].compression == "ZSTD"
     assert "RLE_DICTIONARY" in by_col["image.path"].encodings
+    assert by_col["image.path"].is_stats_set is True
     img_col = by_col["image.bytes"]
     assert img_col.compression == "UNCOMPRESSED"
     assert "PLAIN" in img_col.encodings
@@ -145,6 +146,52 @@ def test_write_parquet_tuned_n200_metadata_and_datasets_roundtrip(tmp_path: Path
         assert item["bytes"] == expected_blobs[i]
         with Image.open(io.BytesIO(item["bytes"])) as im:
             assert im.size == (32, 32)
+
+
+def test_write_parquet_tuned_list_columns_custom_child_and_fsync(tmp_path: Path, monkeypatch):
+    import os
+
+    rows = [
+        {
+            "id": f"r-{i}",
+            "images": [{"bytes": b"Z" * 512, "path": f"images/img_{i}.png"}],
+            "tags": ["chest", "synthetic"],
+            "custom": [f"c-{i}"],
+            "large_tags": [f"lt-{i}"],
+        }
+        for i in range(60)
+    ]
+    schema = pa.schema([
+        ("id", pa.string()),
+        ("images", pa.list_(pa.struct([("bytes", pa.binary()), ("path", pa.string())]))),
+        ("tags", pa.list_(pa.string())),
+        ("custom", pa.list_(pa.field("custom_item", pa.string()))),
+        ("large_tags", pa.large_list(pa.string())),
+    ])
+    fsync_calls = []
+    real_fsync = os.fsync
+
+    def _spy_fsync(fd: int) -> None:
+        fsync_calls.append(fd)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", _spy_fsync)
+    out = write_parquet_tuned(rows, tmp_path / "list_tuned.parquet", schema=schema)
+    assert len(fsync_calls) >= 2  # temp file + parent directory
+
+    rg0 = pq.ParquetFile(out).metadata.row_group(0)
+    by_col = {rg0.column(j).path_in_schema: rg0.column(j) for j in range(rg0.num_columns)}
+    for col_name in ("id", "images.list.element.path", "tags.list.element", "custom.list.element",
+                     "large_tags.list.element"):
+        col = by_col[col_name]
+        assert col.compression == "ZSTD", col_name
+        assert "RLE_DICTIONARY" in col.encodings, col_name
+        assert col.is_stats_set is True, col_name
+    img_bytes = by_col["images.list.element.bytes"]
+    assert img_bytes.compression == "UNCOMPRESSED"
+    assert "PLAIN" in img_bytes.encodings
+    assert "RLE_DICTIONARY" not in img_bytes.encodings
+    assert img_bytes.is_stats_set is False
 
 
 def test_write_parquet_tuned_flat_binary_column_and_page_index(tmp_path: Path):
@@ -210,14 +257,31 @@ def test_export_dataset_parquet_tuned_v1_and_default_jsonl_unchanged(tmp_path: P
         by_col = {rg0.column(j).path_in_schema: rg0.column(j) for j in range(rg0.num_columns)}
         assert by_col["id"].compression == "ZSTD"
         assert by_col["id"].is_stats_set is True
-        img_leaf = next(k for k in by_col if k.endswith(".bytes"))
-        assert by_col[img_leaf].compression == "UNCOMPRESSED"
-        assert "PLAIN" in by_col[img_leaf].encodings
-        assert "RLE_DICTIONARY" not in by_col[img_leaf].encodings
-        assert by_col[img_leaf].is_stats_set is False
+        path_col = by_col["images.list.element.path"]
+        assert path_col.compression == "ZSTD"
+        assert "RLE_DICTIONARY" in path_col.encodings
+        assert path_col.is_stats_set is True
+        img_leaf = by_col["images.list.element.bytes"]
+        assert img_leaf.compression == "UNCOMPRESSED"
+        assert "PLAIN" in img_leaf.encodings
+        assert "RLE_DICTIONARY" not in img_leaf.encodings
+        assert img_leaf.is_stats_set is False
         for row in ds:
             for item in row["images"]:
                 assert item["bytes"] == (pkg_pq / item["path"]).read_bytes()
+
+    # Adding an unexpected parquet/extra.parquet even when hashed in manifest must fail verify_export.
+    extra_shard = pkg_pq / "parquet" / "extra.parquet"
+    extra_bytes = (pkg_pq / "parquet" / "test.parquet").read_bytes()
+    extra_shard.write_bytes(extra_bytes)
+    orig_manifest_text = (pkg_pq / "manifest.json").read_text()
+    m_extra = json.loads(orig_manifest_text)
+    m_extra["artifacts"]["parquet/extra.parquet"] = hashlib.sha256(extra_bytes).hexdigest()
+    (pkg_pq / "manifest.json").write_text(json.dumps(m_extra))
+    with pytest.raises(ValueError, match="unexpected parquet artifacts"):
+        verify_export(pkg_pq)
+    extra_shard.unlink()
+    (pkg_pq / "manifest.json").write_text(orig_manifest_text)
 
     # Verify corrupting inline bytes fails verify_export (even with updated manifest checksum).
     shard_val = pkg_pq / "parquet" / "validation.parquet"

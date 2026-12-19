@@ -372,3 +372,101 @@ def test_rrg_medgemma_and_rrg_volume_use_nifti_safe(tmp_path: Path, monkeypatch)
     assert result.shape == (1, 4, 4, 4)
     assert geom["native_shape_xyz"] == [4, 5, 6]
     assert geom["canonical_shape_xyz"] == [4, 5, 6]
+
+
+@requires_nibabel
+def test_canonical_unscaled_preserves_native_dtype_on_non_ras_scaled_volumes(tmp_path: Path):
+    import nibabel as nib
+
+    raw = np.array([[[10, 20], [30, 40]], [[50, 60], [70, 80]]], dtype=np.int16)
+    lps = np.diag([-1.0, -1.0, 1.0, 1.0])
+    for cls, name in ((nib.Nifti1Image, "lps_scaled_n1.nii"), (nib.Nifti2Image, "lps_scaled_n2.nii.gz")):
+        path = tmp_path / name
+        img = cls(raw, lps)
+        img.header.set_slope_inter(2.0, -1000.0)
+        img.to_filename(path)
+
+        arr, hdr, aff, meta = load_nifti_safe(path, canonical=True, apply_scaling=False, native_dtype=True)
+        assert arr.dtype == np.int16
+        assert int(arr.min()) == 10 and int(arr.max()) == 80
+        assert meta["scaled"] is False
+        assert meta["slope"] == pytest.approx(2.0)
+        assert meta["inter"] == pytest.approx(-1000.0)
+        assert hdr.get_slope_inter() == (None, None)
+        assert np.allclose(aff[:3, :3], np.eye(3))
+        assert np.allclose(aff[:3, 3], [-1.0, -1.0, 0.0])
+        assert np.allclose(aff @ np.array([0.0, 0.0, 0.0, 1.0]), lps @ np.array([1.0, 1.0, 0.0, 1.0]))
+        assert int(arr[0, 0, 0]) == int(raw[1, 1, 0]) == 70
+
+        arr_f32, _, _, meta_f32 = load_nifti_safe(
+            path, canonical=True, apply_scaling=False, as_dtype=np.float32
+        )
+        assert arr_f32.dtype == np.float32
+        assert float(arr_f32.min()) == 10.0 and float(arr_f32.max()) == 80.0
+        assert meta_f32["scaled"] is False
+
+        arr_f64, _, _, meta_f64 = load_nifti_safe(
+            path, canonical=True, apply_scaling=False, native_dtype=False
+        )
+        assert arr_f64.dtype == np.float64
+        assert float(arr_f64.min()) == 10.0 and float(arr_f64.max()) == 80.0
+        assert meta_f64["scaled"] is False
+
+        arr_scaled, _, _, meta_scaled = load_nifti_safe(
+            path, canonical=True, apply_scaling=True, native_dtype=True
+        )
+        assert arr_scaled.dtype == np.float32
+        assert float(arr_scaled.min()) == pytest.approx(-980.0)
+        assert float(arr_scaled.max()) == pytest.approx(-840.0)
+        assert meta_scaled["scaled"] is True
+
+
+def test_gzip_trailing_zeros_early_abort_with_require_exact_size(tmp_path: Path, monkeypatch):
+    hdr = _build_nifti1_header((2, 2, 2), datatype=4, bitpix=16)
+    exact_payload = hdr + b"\x00" * (2 * 2 * 2 * 2)  # 368 bytes
+    exact_path = tmp_path / "exact.nii.gz"
+    with gzip.open(exact_path, "wb", compresslevel=9) as fh:
+        fh.write(exact_payload)
+
+    bloated = tmp_path / "trailing_50m.nii.gz"
+    _write_gzip_bomb(bloated, exact_payload, 50 * 1024 * 1024)
+
+    real_decompressobj = zlib.decompressobj
+    seen = {"bytes_out": 0}
+
+    class _CountingDecompressor:
+        def __init__(self, *args, **kwargs):
+            self._inner = real_decompressobj(*args, **kwargs)
+
+        def decompress(self, data, max_length=0):
+            out = self._inner.decompress(data, max_length)
+            seen["bytes_out"] += len(out)
+            return out
+
+        def flush(self):
+            out = self._inner.flush()
+            seen["bytes_out"] += len(out)
+            return out
+
+        @property
+        def unconsumed_tail(self):
+            return self._inner.unconsumed_tail
+
+        @property
+        def unused_data(self):
+            return self._inner.unused_data
+
+        @property
+        def eof(self):
+            return self._inner.eof
+
+    monkeypatch.setattr(zlib, "decompressobj", _CountingDecompressor)
+    with pytest.raises(ValueError, match="NIfTI payload length mismatch"):
+        load_nifti_safe(bloated, require_exact_size=True)
+    # Must stop immediately once header is parsed rather than decompressing 50 MiB.
+    assert seen["bytes_out"] <= 1024
+
+    if HAS_NIBABEL:
+        arr, _, _, meta = load_nifti_safe(exact_path, require_exact_size=True)
+        assert arr.shape == (2, 2, 2)
+        assert meta["decompressed_bytes"] == len(exact_payload)

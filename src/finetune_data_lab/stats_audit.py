@@ -16,12 +16,22 @@ _BETAINC_EPS = 1e-14
 _BETAINC_FPMIN = 1e-300
 
 
+def _validate_real(val: Any, name: str) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{name} must be a real number, got {val!r}")
+    out = float(val)
+    if not math.isfinite(out):
+        raise ValueError(f"{name} must be finite, got {val!r}")
+    return out
+
+
 def _norm_cdf(z: float) -> float:
     return 0.5 * math.erfc(-z / _SQRT2)
 
 
 def _norm_ppf(p: float) -> float:
     """Inverse standard normal CDF (Acklam rational approx + Halley refinement)."""
+    p = _validate_real(p, "p")
     if not (0.0 < p < 1.0):
         raise ValueError(f"p must lie strictly in (0, 1), got {p!r}")
 
@@ -88,6 +98,8 @@ def _norm_ppf(p: float) -> float:
 
 
 def log_beta(a: float, b: float) -> float:
+    a = _validate_real(a, "a")
+    b = _validate_real(b, "b")
     if a <= 0.0 or b <= 0.0:
         raise ValueError(f"Beta parameters must be positive, got a={a!r}, b={b!r}")
     return math.lgamma(a) + math.lgamma(b) - math.lgamma(a + b)
@@ -134,9 +146,12 @@ def _betacf(a: float, b: float, x: float) -> float:
 
 def betainc(a: float, b: float, x: float) -> float:
     """Regularized incomplete beta function I_x(a, b) using Lentz CF + symmetry."""
+    a = _validate_real(a, "a")
+    b = _validate_real(b, "b")
+    x = _validate_real(x, "x")
     if a <= 0.0 or b <= 0.0:
         raise ValueError(f"Beta parameters must be positive, got a={a!r}, b={b!r}")
-    if not (0.0 <= x <= 1.0) or math.isnan(x):
+    if not (0.0 <= x <= 1.0):
         raise ValueError(f"x must lie in [0, 1], got {x!r}")
     if x == 0.0:
         return 0.0
@@ -152,7 +167,10 @@ def betainc(a: float, b: float, x: float) -> float:
 
 def beta_ppf(q: float, a: float, b: float, *, max_iter: int = 100, tol: float = 1e-13) -> float:
     """Inverse regularized incomplete beta function via bracketed bisection."""
-    if not (0.0 <= q <= 1.0) or math.isnan(q):
+    q = _validate_real(q, "q")
+    a = _validate_real(a, "a")
+    b = _validate_real(b, "b")
+    if not (0.0 <= q <= 1.0):
         raise ValueError(f"q must lie in [0, 1], got {q!r}")
     if a <= 0.0 or b <= 0.0:
         raise ValueError(f"Beta parameters must be positive, got a={a!r}, b={b!r}")
@@ -184,6 +202,7 @@ def _validate_counts(k: int, n: int, alpha: float) -> None:
         raise ValueError(f"n must be >= 1, got {n}")
     if k < 0 or k > n:
         raise ValueError(f"k must satisfy 0 <= k <= n ({n}), got {k}")
+    alpha = _validate_real(alpha, "alpha")
     if not (0.0 < alpha < 1.0):
         raise ValueError(f"alpha must lie strictly in (0, 1), got {alpha!r}")
 
@@ -225,20 +244,21 @@ def wilson_ci(
     n_eff: float | None = None,
 ) -> tuple[float, float]:
     """Wilson score confidence interval; supports effective sample size ``n_eff``."""
-    if isinstance(k, bool) or isinstance(n, bool):
-        raise ValueError("k and n must be numeric, not bool")
-    if n <= 0:
+    k = _validate_real(k, "k")
+    n = _validate_real(n, "n")
+    alpha = _validate_real(alpha, "alpha")
+    if n <= 0.0:
         raise ValueError(f"n must be > 0, got {n}")
-    if k < 0 or k > n:
+    if k < 0.0 or k > n:
         raise ValueError(f"k must satisfy 0 <= k <= n ({n}), got {k}")
     if not (0.0 < alpha < 1.0):
         raise ValueError(f"alpha must lie strictly in (0, 1), got {alpha!r}")
-    effective_n = float(n) if n_eff is None else float(n_eff)
+    effective_n = n if n_eff is None else _validate_real(n_eff, "n_eff")
     if effective_n <= 0.0:
         raise ValueError(f"n_eff must be > 0, got {n_eff!r}")
     z = _norm_ppf(1.0 - alpha / 2.0)
     z2 = z * z
-    p = float(k) / float(n)
+    p = k / n
     denom = 1.0 + z2 / effective_n
     center = (p + z2 / (2.0 * effective_n)) / denom
     half = z * math.sqrt(max(0.0, (p * (1.0 - p) + z2 / (4.0 * effective_n)) / effective_n)) / denom
@@ -278,6 +298,7 @@ def newcombe_paired_diff_ci(
     for name, val in (("a", a), ("b", b), ("c", c), ("d", d)):
         if isinstance(val, bool) or not isinstance(val, int) or val < 0:
             raise ValueError(f"{name} must be a non-negative integer, got {val!r}")
+    alpha = _validate_real(alpha, "alpha")
     if not (0.0 < alpha < 1.0):
         raise ValueError(f"alpha must lie strictly in (0, 1), got {alpha!r}")
     n = a + b + c + d
@@ -306,7 +327,8 @@ def deff_from_icc(group_sizes: Sequence[int], icc: float) -> tuple[float, float,
     """Compute ``(m_bar, deff, n_eff)`` from cluster sizes and ICC in ``[0, 1]``."""
     if not group_sizes or any(isinstance(m, bool) or not isinstance(m, int) or m <= 0 for m in group_sizes):
         raise ValueError("group_sizes must be a non-empty sequence of positive integers")
-    if math.isnan(icc) or icc < 0.0 or icc > 1.0:
+    icc = _validate_real(icc, "icc")
+    if icc < 0.0 or icc > 1.0:
         raise ValueError(f"icc must lie in [0, 1], got {icc!r}")
     total_n = sum(group_sizes)
     n_groups = len(group_sizes)
@@ -349,10 +371,11 @@ def design_effect_and_neff(
         m_bar = float(n_total)
 
     if icc is not None:
-        if math.isnan(icc) or icc < 0.0 or icc > 1.0:
+        icc = _validate_real(icc, "icc")
+        if icc < 0.0 or icc > 1.0:
             raise ValueError(f"icc must lie in [0, 1], got {icc!r}")
-        icc_raw: float | None = float(icc)
-        icc_used = float(icc)
+        icc_raw: float | None = icc
+        icc_used = icc
         icc_source = "caller"
     elif n_groups == 1 or m_bar <= 1.0:
         # Singleton clusters carry zero within-cluster correlation; a single
@@ -438,22 +461,39 @@ def irr_metrics_2x2(
     """2x2 inter-rater reliability with paradox diagnostics and zero-variance guards.
 
     Accepts cell counts or proportions ``(a, b, c, d)`` laid out as
-    ``[[yes/yes, yes/no], [no/yes, no/no]]``.
+    ``[[yes/yes, yes/no], [no/yes, no/no]]``. When any cell is a non-integer
+    proportion (or the sum is not a positive integer count), ``n_eval`` must be
+    supplied explicitly.
+
+    Note:
+        ``gwet_ac1_se`` reports the simplified binomial approximation
+        ``sqrt(p_o * (1 - p_o) / n_eval) / (1 - p_e_ac1)`` rather than Gwet's
+        full delta-method variance estimator.
     """
+    validated_cells = []
     for name, val in (("a", a), ("b", b), ("c", c), ("d", d)):
-        if not math.isfinite(val) or val < 0.0:
+        fval = _validate_real(val, f"cell {name}")
+        if fval < 0.0:
             raise ValueError(f"Cell {name} must be finite and non-negative, got {val!r}")
-    total = float(a + b + c + d)
+        validated_cells.append(fval)
+    fa, fb, fc, fd = validated_cells
+    total = fa + fb + fc + fd
     if total <= 0.0:
         raise ValueError("2x2 table sum must be > 0")
     if n_eval is None:
-        eval_n = int(round(total)) if total >= 1.0 and abs(total - round(total)) < 1e-9 else 100
+        has_fractional = any(isinstance(val, float) and not val.is_integer() for val in (a, b, c, d))
+        if has_fractional:
+            raise ValueError("n_eval must be explicitly provided when cell values are non-integer proportions")
+        if total >= 1.0 and abs(total - round(total)) < 1e-9:
+            eval_n = int(round(total))
+        else:
+            raise ValueError("n_eval must be explicitly provided when cell total is not a positive integer count")
     else:
         if isinstance(n_eval, bool) or not isinstance(n_eval, int) or n_eval < 1:
             raise ValueError(f"n_eval must be a positive integer, got {n_eval!r}")
         eval_n = n_eval
 
-    pa, pb, pc, pd = a / total, b / total, c / total, d / total
+    pa, pb, pc, pd = fa / total, fb / total, fc / total, fd / total
     po = pa + pd
     p1_yes = pa + pb
     p2_yes = pa + pc
@@ -616,16 +656,21 @@ def classify_audit_tier(
     """Classify independent audit sample size into ``smoke|calibration|release_gate|ab_delta``.
 
     Attaches explicit denominator warnings for tiny cohorts (``n <= 9``) and exact
-    zero-defect Clopper-Pearson bounds for quick audit metadata annotation.
+    zero-defect Clopper-Pearson bounds for quick audit metadata annotation. When
+    ``DEFF > 1.0`` (clustered observations), zero-defect Clopper-Pearson bounds
+    use the conservative integer effective sample size ``max(1, floor(n_eff))``.
     """
     if isinstance(n_units, bool) or not isinstance(n_units, int) or n_units < 1:
         raise ValueError(f"n_units must be a positive integer, got {n_units!r}")
     if purpose is not None and purpose not in _TIER_MIN_NEFF:
         raise ValueError(f"Unsupported audit tier purpose: {purpose!r}")
-    if math.isnan(icc) or icc < 0.0 or icc > 1.0:
+    icc = _validate_real(icc, "icc")
+    if icc < 0.0 or icc > 1.0:
         raise ValueError(f"icc must lie in [0, 1], got {icc!r}")
-    if math.isnan(mean_cluster_size) or mean_cluster_size < 1.0:
+    mean_cluster_size = _validate_real(mean_cluster_size, "mean_cluster_size")
+    if mean_cluster_size < 1.0:
         raise ValueError(f"mean_cluster_size must be >= 1.0, got {mean_cluster_size!r}")
+    alpha = _validate_real(alpha, "alpha")
     if not (0.0 < alpha < 1.0):
         raise ValueError(f"alpha must lie strictly in (0, 1), got {alpha!r}")
 
@@ -641,15 +686,17 @@ def classify_audit_tier(
     else:
         tier = "smoke"
 
-    cp_lo_2s, _ = clopper_pearson_ci(n_units, n_units, alpha=alpha, two_sided=True)
-    cp_lo_1s, _ = clopper_pearson_ci(n_units, n_units, alpha=alpha, two_sided=False)
+    cp_n = max(1, math.floor(n_eff)) if deff > 1.0 else n_units
+    cp_lo_2s, _ = clopper_pearson_ci(cp_n, cp_n, alpha=alpha, two_sided=True)
+    cp_lo_1s, _ = clopper_pearson_ci(cp_n, cp_n, alpha=alpha, two_sided=False)
     max_defect_1s = 1.0 - cp_lo_1s
 
     warnings: list[str] = []
     if n_units <= 9:
+        n_label = f"n={n_units}" if cp_n == n_units else f"n={n_units}, n_eff={n_eff:.1f}, cp_n={cp_n}"
         warnings.append(
-            f"Tiny denominator warning (n={n_units}): suitable only for smoke/wiring checks. "
-            f"Even {n_units}/{n_units} pass implies exact {(1-alpha)*100:.0f}% 2-sided CP lower bound "
+            f"Tiny denominator warning ({n_label}): suitable only for smoke/wiring checks. "
+            f"Even {cp_n}/{cp_n} pass implies exact {(1-alpha)*100:.0f}% 2-sided CP lower bound "
             f"{cp_lo_2s:.4f} and up to {max_defect_1s*100:.2f}% true defect rate (1-sided)."
         )
     elif n_eff < 30.0:
@@ -659,7 +706,7 @@ def classify_audit_tier(
     if deff > 1.0:
         warnings.append(
             f"Cluster design effect applied (DEFF={deff:.2f}, m_bar={mean_cluster_size:.2f}, ICC={icc:.2f}): "
-            f"n_eff={n_eff:.1f} from n_units={n_units}."
+            f"n_eff={n_eff:.1f} from n_units={n_units}; zero-defect CP bounds use conservative n={cp_n}."
         )
     meets_requested = None
     if purpose is not None:
@@ -676,6 +723,7 @@ def classify_audit_tier(
         "n_units": n_units,
         "deff": deff,
         "n_eff": n_eff,
+        "zero_defect_cp_n": cp_n,
         "denominator_warning": bool(n_units <= 9 or n_eff < 30.0),
         "zero_defect_cp_lower_2s": cp_lo_2s,
         "zero_defect_cp_lower_1s": cp_lo_1s,

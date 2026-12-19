@@ -246,5 +246,52 @@ def test_classify_audit_tier_and_tiny_denominator_warnings():
     clustered = stats_audit.classify_audit_tier(60, purpose="release_gate", icc=0.5, mean_cluster_size=3.0)
     assert clustered["deff"] == pytest.approx(2.0)
     assert clustered["n_eff"] == pytest.approx(30.0)
+    assert clustered["zero_defect_cp_n"] == 30
     assert clustered["audit_tier"] == "calibration"
     assert clustered["meets_requested_tier"] is False
+    ref30 = stats_audit.classify_audit_tier(30)
+    assert clustered["zero_defect_cp_lower_2s"] == pytest.approx(ref30["zero_defect_cp_lower_2s"], abs=1e-12)
+    assert clustered["zero_defect_cp_lower_1s"] == pytest.approx(ref30["zero_defect_cp_lower_1s"], abs=1e-12)
+    assert clustered["zero_defect_max_defect_rate_1s"] == pytest.approx(0.0950, abs=1e-3)
+    assert any("n_units=60" in w and "n_eff=30.0" in w and "n=30" in w for w in clustered["warnings"])
+
+    # Fractional n_eff uses conservative floor(n_eff) for integer Clopper-Pearson bounds.
+    frac = stats_audit.classify_audit_tier(60, icc=0.3, mean_cluster_size=3.0)
+    assert frac["n_eff"] == pytest.approx(37.5)
+    assert frac["zero_defect_cp_n"] == 37
+    ref37 = stats_audit.classify_audit_tier(37)
+    assert frac["zero_defect_cp_lower_2s"] == pytest.approx(ref37["zero_defect_cp_lower_2s"], abs=1e-12)
+
+    tiny_clustered = stats_audit.classify_audit_tier(9, icc=0.5, mean_cluster_size=3.0)
+    assert tiny_clustered["zero_defect_cp_n"] == 4
+    assert any("n_eff=4.5" in w and "cp_n=4" in w for w in tiny_clustered["warnings"])
+
+
+def test_stats_audit_rejects_bool_and_fractional_irr_requires_n_eval():
+    with pytest.raises(ValueError, match="real number"):
+        stats_audit.irr_metrics_2x2(True, 0, 0, 1)
+    with pytest.raises(ValueError, match="real number"):
+        stats_audit.irr_metrics_2x2(0, False, 0, 1)
+    with pytest.raises(ValueError, match="n_eval must be explicitly provided"):
+        stats_audit.irr_metrics_2x2(0.80, 0.05, 0.05, 0.10)
+    with pytest.raises(ValueError, match="n_eval must be explicitly provided"):
+        stats_audit.irr_metrics_2x2(0.5, 0.2, 0.2, 0.2)
+
+    explicit = stats_audit.irr_metrics_2x2(0.80, 0.05, 0.05, 0.10, n_eval=100)
+    assert explicit["n_eval"] == 100
+    assert abs(explicit["gwet_ac1_se"] - 0.0403) < 1e-4
+    assert "simplified binomial approximation" in (stats_audit.irr_metrics_2x2.__doc__ or "")
+
+    for fn in (
+        lambda: stats_audit.log_beta(True, 1.0),
+        lambda: stats_audit.betainc(1.0, 1.0, True),
+        lambda: stats_audit.beta_ppf(0.5, True, 1.0),
+        lambda: stats_audit.wilson_ci(1, 2, n_eff=True),
+        lambda: stats_audit.deff_from_icc([2, 2], True),
+        lambda: stats_audit.design_effect_and_neff([0, 1], ["a", "b"], icc=True),
+        lambda: stats_audit.classify_audit_tier(10, icc=True),
+        lambda: stats_audit.classify_audit_tier(10, mean_cluster_size=True),
+        lambda: stats_audit.classify_audit_tier(10, alpha=True),
+    ):
+        with pytest.raises(ValueError, match="real number"):
+            fn()

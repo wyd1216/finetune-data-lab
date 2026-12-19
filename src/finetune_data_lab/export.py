@@ -679,8 +679,8 @@ def _collect_parquet_leaf_specs(schema) -> list[tuple[str, bool, bool]]:
                 child_path = f"{prefix}.{child.name}" if prefix else child.name
                 _visit(child.type, child_path, True)
         elif pa.types.is_list(dtype) or pa.types.is_large_list(dtype):
-            elem_name = dtype.value_field.name
-            _visit(dtype.value_type, f"{prefix}.list.{elem_name}", True)
+            # Parquet schema paths always use "element" for list items regardless of Arrow's value_field.name.
+            _visit(dtype.value_type, f"{prefix}.list.element", True)
         else:
             is_bin = (
                 pa.types.is_binary(dtype)
@@ -701,7 +701,7 @@ def _parquet_tuned_writer_options(schema, *, row_count: int, row_group_size: int
     compression = {path: "NONE" if is_bin else "ZSTD" for path, is_bin, _ in specs}
     use_dictionary = [path for path, is_bin, _ in specs if not is_bin]
     column_encoding = {path: "PLAIN" for path, is_bin, _ in specs if is_bin}
-    write_statistics = [path for path, is_bin, nested in specs if not is_bin and not nested]
+    write_statistics = [path for path, is_bin, _ in specs if not is_bin]
     options = {
         "compression": compression,
         "use_dictionary": use_dictionary,
@@ -713,6 +713,21 @@ def _parquet_tuned_writer_options(schema, *, row_count: int, row_group_size: int
     if column_encoding:
         options["column_encoding"] = column_encoding
     return options
+
+
+def _fsync_directory(directory: Path) -> None:
+    if not hasattr(os, "O_DIRECTORY"):
+        return
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
 
 
 def write_parquet_tuned(
@@ -758,11 +773,14 @@ def write_parquet_tuned(
         write_page_index=write_page_index,
     )
     fd, tmp_name = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent)
-    os.close(fd)
     tmp_path = Path(tmp_name)
     try:
-        pq.write_table(table, tmp_path, **options)
+        with os.fdopen(fd, "wb") as fh:
+            pq.write_table(table, fh, **options)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp_path, destination)
+        _fsync_directory(destination.parent)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -1458,6 +1476,8 @@ def verify_export(output: Path) -> dict:
         if declared_format == "parquet-tuned-v1":
             import pyarrow.parquet as pq
 
+            split_plans = []
+            expected_parquet: set[str] = set()
             for split in SPLITS:
                 samples = sorted((item for item in accepted if item.split == split), key=lambda item: item.id)
                 rel = f"parquet/{split}.parquet"
@@ -1465,8 +1485,14 @@ def verify_export(output: Path) -> dict:
                     if rel in artifacts:
                         raise ValueError(f"unexpected empty parquet shard: {rel}")
                     continue
+                expected_parquet.add(rel)
                 if rel not in artifacts:
                     raise ValueError(f"missing parquet-tuned-v1 shard: {rel}")
+                split_plans.append((split, samples, rel))
+            unexpected_parquet = sorted({rel for rel in artifacts if rel.startswith("parquet/")} - expected_parquet)
+            if unexpected_parquet:
+                raise ValueError(f"unexpected parquet artifacts: {unexpected_parquet}")
+            for split, samples, rel in split_plans:
                 table = pq.read_table(actual[rel])
                 if table.num_rows != len(samples):
                     raise ValueError(f"parquet row count mismatch: {split}")

@@ -207,6 +207,7 @@ def _read_gzip_bounded(
     max_voxels: int,
     require_no_extensions: bool,
     max_extension_bytes: int,
+    require_exact_size: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
     """Stream-decompress a gzip file with strict byte cap and early header check."""
     chunks: list[bytes] = []
@@ -247,6 +248,11 @@ def _read_gzip_bounded(
                     )
                 elif hdr_le != _NIFTI2_HEADER_SIZE and hdr_be != _NIFTI2_HEADER_SIZE:
                     raise ValueError(f"Unsupported or corrupt NIfTI sizeof_hdr ({hdr_le} / {hdr_be})")
+        if header_info is not None and require_exact_size and total > header_info["expected_total_bytes"]:
+            expected = header_info["expected_total_bytes"]
+            raise ValueError(
+                f"NIfTI payload length mismatch: got more than {expected} bytes, expected {expected}"
+            )
 
     decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
     try:
@@ -258,6 +264,14 @@ def _read_gzip_bounded(
                 pending = raw_chunk
                 while pending:
                     remaining = max_bytes - total
+                    if header_info is not None and require_exact_size:
+                        expected_remaining = header_info["expected_total_bytes"] - total
+                        if expected_remaining < 0:
+                            expected = header_info["expected_total_bytes"]
+                            raise ValueError(
+                                f"NIfTI payload length mismatch: got more than {expected} bytes, expected {expected}"
+                            )
+                        remaining = min(remaining, expected_remaining)
                     step_cap = (
                         min(remaining + 1, _NIFTI2_MIN_OFFSET - len(header_buf))
                         if header_info is None
@@ -381,6 +395,7 @@ def load_nifti_safe(
             max_voxels=max_voxels,
             require_no_extensions=require_no_extensions,
             max_extension_bytes=max_extension_bytes,
+            require_exact_size=require_exact_size,
         )
         # Re-validate total decoded byte length against header expectation.
         header_info = inspect_nifti_header(
@@ -420,13 +435,21 @@ def load_nifti_safe(
     if require_ras_orthonormal and not geom["is_ras_orthonormal"]:
         raise ValueError("NIfTI affine is not orthonormal RAS-aligned")
 
-    working = nib.as_closest_canonical(image) if canonical else image
+    def _unscaled(dataobj):
+        return dataobj.get_unscaled() if hasattr(dataobj, "get_unscaled") else dataobj
+
+    if canonical and not apply_scaling:
+        # Reorient the raw unscaled array with cleared slope/inter so nibabel does not
+        # implicitly apply scaling and promote to float64 during canonicalization.
+        raw_unscaled = np.asarray(_unscaled(image.dataobj))
+        unscaled_hdr = image.header.copy()
+        unscaled_hdr.set_slope_inter(None, None)
+        working = nib.as_closest_canonical(cls(raw_unscaled, image.affine, unscaled_hdr))
+    else:
+        working = nib.as_closest_canonical(image) if canonical else image
     affine = np.asarray(working.affine, dtype=np.float64)
     has_scaling = _has_nontrivial_scaling(header_info)
     scaled = False
-
-    def _unscaled(dataobj):
-        return dataobj.get_unscaled() if hasattr(dataobj, "get_unscaled") else dataobj
 
     if as_dtype is not None:
         target_dtype = np.dtype(as_dtype)
