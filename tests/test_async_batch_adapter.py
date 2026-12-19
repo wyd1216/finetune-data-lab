@@ -174,13 +174,90 @@ def test_async_transport_429_retry_after_and_503_backoff(tmp_path):
         assert attempts == 3
         assert sleeps[0] == pytest.approx(1.5)
         assert 0.0 <= sleeps[1] <= 3.0
-        # 2 retryable failures released; only 1 billed call remains.
+        # 429 releases call & funds; ambiguous 503 retains full reservation conservatively; 200 reconciles.
         summary = ledger.summary()
-        assert summary["calls"] == 1
-        assert summary["total_tokens"] == 120
+        r0 = ledger.get_reservation("r-retry:a0")
+        r1 = ledger.get_reservation("r-retry:a1")
+        r2 = ledger.get_reservation("r-retry:a2")
+        assert r0["status"] == "released" and r0["effective_call"] == 0 and r0["effective_cost_usd"] == 0.0
+        assert r1["status"] == "reserved" and r1["effective_call"] == 1 and r1["effective_input_tokens"] == 1000
+        assert r2["status"] == "reconciled" and r2["effective_input_tokens"] == 100
+        assert summary["calls"] == 2
+        assert summary["conservative_pending"] == 1
+        assert summary["total_tokens"] == 1320
         assert ledger.verify_chain()["valid"] is True
     finally:
         ledger.close()
+
+
+@pytest.mark.parametrize("status_code", [500, 502, 504])
+def test_async_transport_retains_reservation_on_ambiguous_5xx(tmp_path, status_code):
+    ep = _endpoint(max_concurrency=1, max_input_tokens=400, max_output_tokens=128)
+    with SQLiteLedger(tmp_path / f"s{status_code}.db", max_total_tokens=10_000, max_cost_usd=10.0) as ledger:
+        async def handler(_request):
+            return httpx.Response(status_code, text="upstream error")
+
+        async def run():
+            async with AsyncPooledTransport(
+                ep, ledger, transport=httpx.MockTransport(handler), max_retries=0, api_key="k"
+            ) as pool:
+                return await pool.post_json("generator", {}, request_hash="h", request_id="req")
+
+        resp = asyncio.run(run())
+        assert resp.status_code == status_code
+        row = ledger.get_reservation("req:a0")
+        assert row["status"] == "reserved"
+        assert row["effective_call"] == 1
+        assert row["effective_input_tokens"] == 400
+        assert row["effective_output_tokens"] == 128
+        assert ledger.summary()["conservative_pending"] == 1
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"base_backoff_s": -1.0},
+        {"base_backoff_s": float("nan")},
+        {"base_backoff_s": True},
+        {"max_backoff_s": -0.1},
+        {"max_backoff_s": float("inf")},
+        {"max_retry_after_s": -1.0},
+        {"max_retry_after_s": float("nan")},
+        {"max_retry_after_s": float("inf")},
+    ],
+)
+def test_async_transport_rejects_invalid_backoff_parameters(tmp_path, kwargs):
+    ep = _endpoint()
+    with SQLiteLedger(tmp_path / "bo.db", max_cost_usd=1.0) as ledger:
+        with pytest.raises(ValueError):
+            AsyncPooledTransport(ep, ledger, api_key="k", **kwargs)
+
+
+def test_async_transport_reserves_worst_case_cached_or_cache_write_rate(tmp_path):
+    called = False
+
+    async def handler(_request):
+        nonlocal called
+        called = True
+        return httpx.Response(200, json={"choices": [], "usage": {"input_tokens": 0, "output_tokens": 0}})
+
+    # Cached input rate (50.0) exceeds base input rate (1.0): worst-case reservation = (1000*50 + 128*1)/1e6 = 0.050128.
+    ep = _endpoint(
+        provider_dialect="anthropic",
+        input_usd_per_million=1.0,
+        cached_input_usd_per_million=50.0,
+        output_usd_per_million=1.0,
+        max_input_tokens=1000,
+        max_output_tokens=128,
+    )
+    with SQLiteLedger(tmp_path / "hot.db", max_cost_usd=0.001128) as ledger:
+        async def run():
+            async with AsyncPooledTransport(ep, ledger, transport=httpx.MockTransport(handler), api_key="k") as pool:
+                return await pool.post_json("generator", {}, request_hash="h", request_id="r")
+
+        with pytest.raises(BudgetExceeded, match="max_cost_usd"):
+            asyncio.run(run())
+        assert called is False
 
 
 def test_async_transport_nonretryable_400_and_timeout_accounting(tmp_path):
@@ -214,8 +291,11 @@ def test_model_runner_structured_batch_async_end_to_end(monkeypatch, tmp_path):
     monkeypatch.setenv("FDL_TEST_KEY", "synthetic-key")
     ep = _endpoint(max_concurrency=4, max_input_tokens=1000, max_output_tokens=128)
     settings = Settings(backend="openai", generator=ep, judge=ep, max_cost_usd=5.0, retries=0)
+    calls = 0
 
     async def handler(request):
+        nonlocal calls
+        calls += 1
         body = json.loads(request.content)
         user_text = body["messages"][1]["content"][0]["text"]
         return httpx.Response(
@@ -234,10 +314,86 @@ def test_model_runner_structured_batch_async_end_to_end(monkeypatch, tmp_path):
         ]
         results = asyncio.run(runner.structured_batch_async(items, transport=httpx.MockTransport(handler)))
         assert [r["result"].text for r in results] == [f"echo:item-{i}" for i in range(6)]
+        assert calls == 6
         assert runner.stats["calls"] == 6
         assert runner.stats["total_tokens"] == 360
+
+        # Re-running the same items hits self.cache with zero extra remote calls.
+        cached_results = asyncio.run(runner.structured_batch_async(items, transport=httpx.MockTransport(handler)))
+        assert [r["result"].text for r in cached_results] == [f"echo:item-{i}" for i in range(6)]
+        assert calls == 6
+        assert runner.stats["cache_hits"] == 6
     finally:
         runner.close()
+
+
+def test_structured_batch_async_preflight_gates_and_input_bounds(monkeypatch, tmp_path):
+    from finetune_data_lab.ai import ModelError
+
+    sent = []
+
+    async def handler(request):
+        sent.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": json.dumps({"text": "ok"})}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            },
+        )
+
+    item = {"role": "generator", "system": "sys", "user": "short", "schema": SimpleAnswer}
+
+    # 1. Non-openai backend refused upfront.
+    monkeypatch.setenv("FDL_TEST_KEY", "synthetic-key")
+    ep_ok = _endpoint(max_input_tokens=1000, max_output_tokens=128)
+    r_backend = ModelRunner(Settings(backend="data_designer", generator=ep_ok, max_cost_usd=1.0), tmp_path / "b")
+    try:
+        with pytest.raises(ConfigurationError, match="backend='openai'"):
+            asyncio.run(r_backend.structured_batch_async([item], transport=httpx.MockTransport(handler)))
+    finally:
+        r_backend.close()
+
+    # 2. transport_mode='batch_public' refused upfront.
+    ep_batch = _endpoint(transport_mode="batch_public", max_input_tokens=1000, max_output_tokens=128)
+    r_batch = ModelRunner(Settings(backend="openai", generator=ep_batch, max_cost_usd=1.0), tmp_path / "bp")
+    try:
+        with pytest.raises(ConfigurationError, match="public-unrestricted"):
+            asyncio.run(r_batch.structured_batch_async([item], transport=httpx.MockTransport(handler)))
+    finally:
+        r_batch.close()
+
+    # 3. max_cost_usd=None refused upfront as ConfigurationError.
+    r_nocost = ModelRunner(Settings(backend="openai", generator=ep_ok, max_cost_usd=None), tmp_path / "nc")
+    try:
+        with pytest.raises(ConfigurationError, match="max_cost_usd"):
+            asyncio.run(r_nocost.structured_batch_async([item], transport=httpx.MockTransport(handler)))
+    finally:
+        r_nocost.close()
+
+    # 4. Missing API key refused upfront as ConfigurationError when uncached items exist.
+    monkeypatch.delenv("FDL_TEST_KEY", raising=False)
+    r_nokey = ModelRunner(Settings(backend="openai", generator=ep_ok, max_cost_usd=1.0), tmp_path / "nk")
+    try:
+        with pytest.raises(ConfigurationError, match="FDL_TEST_KEY"):
+            asyncio.run(r_nokey.structured_batch_async([item], transport=httpx.MockTransport(handler)))
+    finally:
+        r_nokey.close()
+
+    # 5. Oversized prompt rejected pre-flight with ModelError without sending while valid sibling succeeds.
+    monkeypatch.setenv("FDL_TEST_KEY", "synthetic-key")
+    ep_small = _endpoint(max_input_tokens=1024, max_output_tokens=128)
+    r_bound = ModelRunner(Settings(backend="openai", generator=ep_small, max_cost_usd=1.0), tmp_path / "ob")
+    try:
+        oversized = {"role": "generator", "system": "sys", "user": "x" * 2000, "schema": SimpleAnswer}
+        res = asyncio.run(r_bound.structured_batch_async([oversized, item], transport=httpx.MockTransport(handler)))
+        assert len(sent) == 1
+        assert isinstance(res[0]["error"], ModelError)
+        assert res[0]["result"] is None
+        assert res[1]["error"] is None
+        assert res[1]["result"].text == "ok"
+    finally:
+        r_bound.close()
 
 
 # --- Batch API Public-Unrestricted Gate & Adapters ---
@@ -385,3 +541,79 @@ def test_default_transport_mode_is_sync():
     assert ep.max_concurrency == 1
     assert ep.ledger_backend == "json-v1"
     assert "transport_mode" not in ep.model_dump(mode="json")
+
+
+@pytest.mark.parametrize(
+    "bad_prefix",
+    ["", ".", "..", "../escaped", "sub/file", "sub\\file", "bad\x00name", "a..b", "has space"],
+)
+def test_write_openai_batch_shards_rejects_path_traversal_prefix(tmp_path, bad_prefix):
+    out_dir = tmp_path / "shards"
+    items = [{"custom_id": "c1", "body": {}}]
+    with pytest.raises(ValueError, match="Invalid shard prefix"):
+        write_openai_batch_shards(
+            items,
+            out_dir,
+            data_scope=PUBLIC_UNRESTRICTED_SCOPE,
+            prefix=bad_prefix,
+        )
+    assert not list(tmp_path.glob("escaped*"))
+    assert not out_dir.exists()
+
+
+def test_write_openai_batch_shards_atomic_replace_cleanup_and_symlink_guard(monkeypatch, tmp_path):
+    import os
+    from finetune_data_lab import batch_api
+
+    out_dir = tmp_path / "shards"
+    items = [{"custom_id": "c1", "body": {"v": 1}}]
+    replaced = []
+    real_replace = os.replace
+
+    def spy_replace(src, dst):
+        replaced.append((str(src), str(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(batch_api.os, "replace", spy_replace)
+    paths = write_openai_batch_shards(items, out_dir, data_scope=PUBLIC_UNRESTRICTED_SCOPE, prefix="safe-v1.0")
+    assert len(paths) == 1
+    assert len(replaced) == 1
+    assert replaced[0][0] != replaced[0][1]
+    assert not list(out_dir.glob("*.tmp"))
+
+    # Simulate os.replace failure: temporary file must be cleaned up.
+    def boom_replace(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(batch_api.os, "replace", boom_replace)
+    with pytest.raises(OSError, match="disk full"):
+        write_openai_batch_shards(items, out_dir, data_scope=PUBLIC_UNRESTRICTED_SCOPE, prefix="fail_clean")
+    assert not list(out_dir.glob("*.tmp"))
+
+    # Pre-existing symlink target escaping output_dir must be rejected.
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text("do-not-overwrite", encoding="utf-8")
+    escape_link = out_dir / "linked_0000.jsonl"
+    escape_link.symlink_to(outside)
+    monkeypatch.setattr(batch_api.os, "replace", real_replace)
+    with pytest.raises(ValueError, match="escapes output_dir"):
+        write_openai_batch_shards(items, out_dir, data_scope=PUBLIC_UNRESTRICTED_SCOPE, prefix="linked")
+    assert outside.read_text(encoding="utf-8") == "do-not-overwrite"
+
+
+def test_openai_batch_shards_enforce_50k_request_cap():
+    from finetune_data_lab.batch_api import MAX_OPENAI_BATCH_REQUESTS
+
+    items = [{"custom_id": str(i)} for i in range(MAX_OPENAI_BATCH_REQUESTS + 1)]
+    shards = shard_openai_batch_jsonl(items, data_scope=PUBLIC_UNRESTRICTED_SCOPE)
+    assert len(shards) == 2
+    assert len(shards[0].splitlines()) == MAX_OPENAI_BATCH_REQUESTS
+    assert len(shards[1].splitlines()) == 1
+
+    for bad_cap in (0, -1, MAX_OPENAI_BATCH_REQUESTS + 1, True):
+        with pytest.raises(ValueError, match="max_shard_requests"):
+            shard_openai_batch_jsonl(
+                items[:1],
+                data_scope=PUBLIC_UNRESTRICTED_SCOPE,
+                max_shard_requests=bad_cap,
+            )

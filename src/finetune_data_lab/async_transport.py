@@ -77,9 +77,11 @@ def _validate_endpoint_url(endpoint: ModelEndpoint) -> None:
 
 
 def _max_reservation_cost_usd(endpoint: ModelEndpoint) -> float:
+    from .ai import max_input_usd_per_million
+
     return (
         (
-            endpoint.max_input_tokens * endpoint.input_usd_per_million
+            endpoint.max_input_tokens * max_input_usd_per_million(endpoint)
             + endpoint.max_output_tokens * endpoint.output_usd_per_million
         )
         / 1_000_000
@@ -116,14 +118,21 @@ class AsyncPooledTransport:
             raise ValueError("max_concurrency must be an integer between 1 and 64")
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a non-negative integer")
+        for label, value in (
+            ("base_backoff_s", base_backoff_s),
+            ("max_backoff_s", max_backoff_s),
+            ("max_retry_after_s", max_retry_after_s),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{label} must be a non-negative finite number")
 
         self.endpoint = endpoint
         self.ledger = ledger
         self.max_concurrency = concurrency
         self.max_retries = max_retries
-        self.base_backoff_s = base_backoff_s
-        self.max_backoff_s = max_backoff_s
-        self.max_retry_after_s = max_retry_after_s
+        self.base_backoff_s = float(base_backoff_s)
+        self.max_backoff_s = float(max_backoff_s)
+        self.max_retry_after_s = float(max_retry_after_s)
         self._api_key = api_key
         self._sleep = sleep_fn
         self._rng = rng or random.Random()
@@ -246,11 +255,24 @@ class AsyncPooledTransport:
                     return response
 
                 if status in _RETRYABLE_STATUSES:
-                    self.ledger.release(
-                        attempt_id,
-                        reason=f"http_{status}",
-                        release_call=True,
-                    )
+                    if status == 429:
+                        # Confirmed pre-execution rate-limit rejection: release call and funds.
+                        self.ledger.release(
+                            attempt_id,
+                            reason=f"http_{status}",
+                            release_call=True,
+                        )
+                    else:
+                        # Ambiguous 5xx failure (500/502/503/504) may have been billed upstream;
+                        # retain the full reservation conservatively.
+                        self.ledger.record_event(
+                            "async_retryable_server_error",
+                            {
+                                "request_id": attempt_id,
+                                "status_code": status,
+                                "reservation_retained": True,
+                            },
+                        )
                     if attempt < self.max_retries:
                         delay = self._backoff_delay(attempt, response.headers.get("Retry-After"))
                         await self._sleep(delay)

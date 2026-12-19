@@ -110,11 +110,45 @@ def test_model_endpoint_default_dump_byte_identical_to_7388ffd():
         {"provider_dialect": "unknown"},
         {"transport_mode": "invalid"},
         {"ledger_backend": "csv"},
+        {"max_concurrency": True},
+        {"max_concurrency": "4"},
+        {"max_concurrency": 1.5},
+        {"batch_discount": True},
+        {"batch_discount": "0.5"},
+        {"batch_discount": float("inf")},
+        {"batch_discount": float("-inf")},
+        {"batch_discount": float("nan")},
+        {"cached_input_usd_per_million": True},
+        {"cached_input_usd_per_million": "0.2"},
+        {"cached_input_usd_per_million": float("inf")},
+        {"cached_input_usd_per_million": float("nan")},
+        {"cache_write_usd_per_million": True},
+        {"cache_write_usd_per_million": "5.0"},
+        {"cache_write_usd_per_million": float("inf")},
+        {"cache_write_usd_per_million": float("nan")},
     ],
 )
 def test_model_endpoint_rejects_invalid_new_fields(kwargs):
     with pytest.raises(ValidationError):
         _endpoint(**kwargs)
+
+
+def test_model_endpoint_accepts_json_native_numbers():
+    raw = json.dumps({
+        "base_url": "https://provider.invalid/v1",
+        "model": "m",
+        "input_usd_per_million": 1,
+        "output_usd_per_million": 2,
+        "cached_input_usd_per_million": 0,
+        "cache_write_usd_per_million": 2.5,
+        "batch_discount": 0.5,
+        "max_concurrency": 4,
+    })
+    ep = ModelEndpoint.model_validate_json(raw)
+    assert ep.cached_input_usd_per_million == 0.0
+    assert ep.cache_write_usd_per_million == 2.5
+    assert ep.batch_discount == 0.5
+    assert ep.max_concurrency == 4
 
 
 def test_openai_cached_token_reconciliation_exact_0004300(monkeypatch, tmp_path):
@@ -211,16 +245,13 @@ def test_anthropic_native_cache_reconciliation(monkeypatch, tmp_path):
         {"prompt_tokens": 100, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 101}},
         {"prompt_tokens": 100, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": -1}},
         {"prompt_tokens": 100, "completion_tokens": 5, "prompt_tokens_details": "bad"},
-        {"input_tokens": 10, "output_tokens": 5},  # checked below with anthropic mismatch case too
+        {"input_tokens": 10, "output_tokens": 5},
+        {"cache_creation_input_tokens": 10, "output_tokens": 5},
+        {"prompt_tokens": 10, "completion_tokens": 5, "input_tokens": 999},
     ],
 )
 def test_reconcile_rejects_invalid_or_negative_usage(bad_usage):
     ep = _endpoint(cached_input_usd_per_million=0.2)
-    if "input_tokens" in bad_usage:
-        # Anthropic shape on OpenAI endpoint is accepted only when explicit Anthropic keys are given without prompt_tokens.
-        rec = reconcile_provider_usage(bad_usage, ep)
-        assert rec["dialect"] == "anthropic"
-        return
     with pytest.raises(ValueError):
         reconcile_provider_usage(bad_usage, ep)
 
@@ -313,9 +344,32 @@ def test_gateway_handles_non_json_5xx_without_json_decode_crash(monkeypatch, tmp
                 data = resp.json()
                 assert data["error"]["type"] == "provider_error"
                 assert "502" in data["error"]["message"]
+                assert "(non-JSON body)" in data["error"]["message"]
                 assert gw.error is None
         with pytest.raises(ModelError, match="exhausted"):
             runner.structured("generator", "sys", "user", Answer)
+    finally:
+        runner.close()
+
+
+def test_gateway_sanitizes_json_5xx_error_without_non_json_suffix(monkeypatch, tmp_path):
+    monkeypatch.setenv("FDL_TEST_KEY", "synthetic-key")
+    ep = _endpoint()
+    settings = Settings(backend="openai", generator=ep, judge=ep, max_cost_usd=10.0, retries=0)
+
+    def handler(_):
+        return httpx.Response(502, json={"error": "secret-upstream-detail"})
+
+    runner = ModelRunner(settings, tmp_path, transport=httpx.MockTransport(handler))
+    body = {"model": ep.model, "max_tokens": 128, "messages": [{"role": "user", "content": "hi"}]}
+    try:
+        with httpx.Client(follow_redirects=False, trust_env=False) as client:
+            with _Gateway(runner, "generator", ep, "req-json-502") as gw:
+                resp = client.post(f"{gw.url}/chat/completions", json=body, timeout=5)
+                assert resp.status_code == 502
+                data = resp.json()
+                assert data["error"]["message"] == "Upstream provider returned HTTP 502"
+                assert "secret-upstream-detail" not in json.dumps(data)
     finally:
         runner.close()
 
@@ -347,6 +401,23 @@ def test_gemini_payload_omits_temperature_and_maps_max_output_tokens(monkeypatch
         assert "max_tokens" not in body
         assert body["maxOutputTokens"] == 512
         assert body["thinkingConfig"] == {"thinkingLevel": "low"}
+
+        # Direct _send() callers carrying SDK-injected max_tokens must also have it stripped.
+        runner._send(
+            "generator",
+            ep,
+            {
+                "model": ep.model,
+                "temperature": 0.7,
+                "max_tokens": 99999,
+                "maxOutputTokens": 1024,
+                "messages": [{"role": "user", "content": "direct"}],
+            },
+            "direct-gemini",
+        )
+        assert "temperature" not in captured[1]
+        assert "max_tokens" not in captured[1]
+        assert captured[1]["maxOutputTokens"] == 512
     finally:
         runner.close()
 
@@ -436,3 +507,92 @@ def test_sqlite_ledger_over_reservation_blocks_subsequent_calls(monkeypatch, tmp
             runner.structured("generator", "sys", "other", Answer)
     finally:
         runner.close()
+
+
+def test_max_input_rate_and_anthropic_cache_write_reservation_blocks_overshoot(monkeypatch, tmp_path):
+    from finetune_data_lab.ai import _Ledger, max_input_usd_per_million
+
+    monkeypatch.setenv("FDL_TEST_KEY", "synthetic-key")
+    assert max_input_usd_per_million(_endpoint(input_usd_per_million=4.0)) == 4.0
+    assert max_input_usd_per_million(_endpoint(input_usd_per_million=1.0, cached_input_usd_per_million=50.0)) == 50.0
+    assert max_input_usd_per_million(_endpoint(provider_dialect="anthropic", input_usd_per_million=10.0)) == 12.5
+    assert (
+        max_input_usd_per_million(
+            _endpoint(provider_dialect="anthropic", input_usd_per_million=10.0, cache_write_usd_per_million=20.0)
+        )
+        == 20.0
+    )
+
+    for backend in ("json-v1", "sqlite-wal-v1"):
+        for cache_write_rate in (None, 20.0):
+            ep = _endpoint(
+                provider_dialect="anthropic",
+                input_usd_per_million=10.0,
+                output_usd_per_million=10.0,
+                cache_write_usd_per_million=cache_write_rate,
+                max_input_tokens=1000,
+                max_output_tokens=128,
+                ledger_backend=backend,
+            )
+            called = False
+
+            def handler(_):
+                nonlocal called
+                called = True
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": json.dumps({"text": "ok"})}}],
+                        "usage": {"input_tokens": 0, "cache_creation_input_tokens": 1000, "output_tokens": 10},
+                    },
+                )
+
+            run_dir = tmp_path / f"{backend}_{cache_write_rate}"
+            runner = ModelRunner(
+                Settings(backend="openai", generator=ep, max_cost_usd=0.01128, retries=0),
+                run_dir,
+                transport=httpx.MockTransport(handler),
+            )
+            try:
+                with pytest.raises(BudgetExceeded, match="max_cost_usd"):
+                    runner.structured("generator", "s", "u", Answer)
+                assert called is False
+            finally:
+                runner.close()
+
+    # Direct _Ledger.reconcile cost-over-reservation within token bounds MUST latch violation and raise.
+    ep_low = _endpoint(
+        provider_dialect="anthropic",
+        input_usd_per_million=10.0,
+        output_usd_per_million=10.0,
+        max_input_tokens=1000,
+        max_output_tokens=128,
+    )
+    ep_high = ep_low.model_copy(update={"cache_write_usd_per_million": 25.0})
+    ledger = _Ledger(Settings(backend="openai", generator=ep_low, max_cost_usd=1.0), tmp_path / "json_over")
+    attempt = ledger.reserve("generator", ep_low, "h-1")
+    with pytest.raises(BudgetExceeded, match="exceeded"):
+        ledger.reconcile(
+            attempt,
+            ep_high,
+            {"input_tokens": 0, "cache_creation_input_tokens": 1000, "output_tokens": 10},
+        )
+    saved = json.loads((tmp_path / "json_over" / "model_ledger.json").read_text())
+    assert saved["accounting_violation"] is True
+    assert saved["attempts"][0]["cost_usd"] == pytest.approx(0.0251, abs=1e-12)
+    with pytest.raises(BudgetExceeded, match="prior"):
+        ledger.reserve("generator", ep_low, "h-2")
+
+
+def test_reconcile_dialect_mismatch_is_symmetric():
+    ep_openai = _endpoint(provider_dialect="openai")
+    ep_gemini = _endpoint(provider_dialect="gemini")
+    ep_anthropic = _endpoint(provider_dialect="anthropic")
+    with pytest.raises(ValueError, match="openai endpoint received Anthropic"):
+        reconcile_provider_usage({"input_tokens": 10, "output_tokens": 5}, ep_openai)
+    with pytest.raises(ValueError, match="gemini endpoint received Anthropic"):
+        reconcile_provider_usage({"input_tokens": 10, "output_tokens": 5}, ep_gemini)
+    with pytest.raises(ValueError, match="Ambiguous usage payload"):
+        reconcile_provider_usage({"input_tokens": 10, "output_tokens": 5, "prompt_tokens": 10}, ep_anthropic)
+    with pytest.raises(ValueError, match="Ambiguous usage payload"):
+        reconcile_provider_usage({"prompt_tokens": 10, "completion_tokens": 5, "cache_read_input_tokens": 2}, ep_openai)

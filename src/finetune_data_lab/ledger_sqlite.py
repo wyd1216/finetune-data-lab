@@ -214,12 +214,34 @@ def _check_local_posix_filesystem(path: Path) -> None:
 
 def reject_colocated_anchor(db_path: Path | str, anchor_path: Path | str) -> None:
     """Refuse storing an out-of-band head anchor inside the writable ledger directory."""
+    db_abs = Path(os.path.normpath(os.path.abspath(os.fspath(db_path))))
+    anchor_abs = Path(os.path.normpath(os.path.abspath(os.fspath(anchor_path))))
     db_resolved = Path(db_path).resolve()
     anchor_resolved = Path(anchor_path).resolve()
-    if anchor_resolved == db_resolved or anchor_resolved.parent.is_relative_to(db_resolved.parent):
+    if (
+        anchor_resolved == db_resolved
+        or anchor_resolved.parent.is_relative_to(db_resolved.parent)
+        or anchor_abs == db_abs
+        or anchor_abs.parent.is_relative_to(db_abs.parent)
+        or anchor_abs.parent.is_relative_to(db_resolved.parent)
+        or anchor_resolved.parent.is_relative_to(db_abs.parent)
+    ):
         raise ValueError(
             "Out-of-band head anchor must not be co-located inside the SQLite ledger directory"
         )
+
+
+def cost_tolerance(limit: float) -> float:
+    """Relative IEEE-754 tolerance capped at 1e-12 USD for budget and reservation checks."""
+    return min(1e-12, limit * 1e-9) if limit > 0 else 1e-12
+
+
+def _tighten_cap(persisted: Any, caller: Any) -> Any:
+    if persisted is None:
+        return caller
+    if caller is None:
+        return persisted
+    return min(persisted, caller)
 
 
 def _utc_now_iso() -> str:
@@ -612,15 +634,22 @@ class SQLiteLedger:
         if not isinstance(req_id, str) or not req_id.strip():
             raise ValueError("request_id must be a non-empty string")
 
+        if max_model_calls is not None and (type(max_model_calls) is not int or max_model_calls < 0):
+            raise ValueError("max_model_calls must be a non-negative integer")
+        if max_total_tokens is not None and (type(max_total_tokens) is not int or max_total_tokens < 0):
+            raise ValueError("max_total_tokens must be a non-negative integer")
+        if max_cost_usd is not None:
+            max_cost_usd = _validate_nonneg_finite(max_cost_usd, "max_cost_usd")
+
         with self._immediate_tx() as conn:
             meta = self._get_meta(conn)
             if meta.get("accounting_violation"):
                 raise LedgerBudgetError(
                     "A prior provider usage report exceeded its configured reservation"
                 )
-            eff_max_calls = max_model_calls if max_model_calls is not None else meta.get("max_model_calls")
-            eff_max_tokens = max_total_tokens if max_total_tokens is not None else meta.get("max_total_tokens")
-            eff_max_cost = max_cost_usd if max_cost_usd is not None else meta.get("max_cost_usd")
+            eff_max_calls = _tighten_cap(meta.get("max_model_calls"), max_model_calls)
+            eff_max_tokens = _tighten_cap(meta.get("max_total_tokens"), max_total_tokens)
+            eff_max_cost = _tighten_cap(meta.get("max_cost_usd"), max_cost_usd)
             if require_cost_limit and eff_max_cost is None:
                 raise ValueError("Set a positive max_cost_usd before paid inference")
             totals = self._totals(conn)
@@ -632,7 +661,7 @@ class SQLiteLedger:
                         raise LedgerBudgetError("max_total_tokens reached")
                 elif totals["total_tokens"] + inp + out > eff_max_tokens:
                     raise LedgerBudgetError("max_total_tokens cannot accommodate the next request reservation")
-            if eff_max_cost is not None and totals["cost_usd"] + cost > eff_max_cost + 1e-12:
+            if eff_max_cost is not None and totals["cost_usd"] + cost > eff_max_cost + cost_tolerance(eff_max_cost):
                 raise LedgerBudgetError("max_cost_usd cannot accommodate the next request reservation")
             now = _utc_now_iso()
             try:
@@ -697,9 +726,11 @@ class SQLiteLedger:
             if row["status"] != "reserved":
                 raise ValueError(f"Reservation {request_id} is already {row['status']}")
             if check_over_reservation:
+                reserved_cost = float(row["reserved_cost_usd"])
                 over = (
                     inp > int(row["reserved_input_tokens"])
                     or out > int(row["reserved_output_tokens"])
+                    or cost > reserved_cost + cost_tolerance(reserved_cost)
                 )
             now = _utc_now_iso()
             usage_json = jcs_canonical_bytes(usage).decode("utf-8") if usage is not None else None
@@ -767,7 +798,7 @@ class SQLiteLedger:
             result["over_reservation"] = over
         if over:
             raise LedgerBudgetError(
-                "Provider usage exceeded its configured token reservation; further requests blocked"
+                "Provider usage exceeded its configured token/cost reservation; further requests blocked"
             )
         return result
 

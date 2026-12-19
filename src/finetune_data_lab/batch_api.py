@@ -6,8 +6,10 @@ entry point requires explicit ``data_scope="public-unrestricted"``.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Any, Callable, Sequence
 
 from .ledger_sqlite import SQLiteLedger, jcs_digest
@@ -15,7 +17,9 @@ from .ledger_sqlite import SQLiteLedger, jcs_digest
 PUBLIC_UNRESTRICTED_SCOPE = "public-unrestricted"
 MAX_OPENAI_BATCH_BYTES = 200_000_000
 DEFAULT_OPENAI_SHARD_BYTES = 150_000_000
+MAX_OPENAI_BATCH_REQUESTS = 50_000
 _ANTHROPIC_CUSTOM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SHARD_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def require_public_unrestricted_scope(data_scope: str) -> None:
@@ -27,21 +31,47 @@ def require_public_unrestricted_scope(data_scope: str) -> None:
         )
 
 
+def _validate_shard_prefix(prefix: str) -> str:
+    if (
+        not isinstance(prefix, str)
+        or not prefix
+        or "\x00" in prefix
+        or "/" in prefix
+        or "\\" in prefix
+        or ".." in prefix
+        or prefix == "."
+        or not _SHARD_PREFIX_RE.fullmatch(prefix)
+    ):
+        raise ValueError(
+            f"Invalid shard prefix {prefix!r}: must be a non-empty plain filename stem without path separators, '..', or NUL bytes"
+        )
+    return prefix
+
+
 def shard_openai_batch_jsonl(
     requests: Sequence[dict[str, Any]],
     *,
     data_scope: str,
     max_shard_bytes: int = DEFAULT_OPENAI_SHARD_BYTES,
+    max_shard_requests: int = MAX_OPENAI_BATCH_REQUESTS,
 ) -> list[bytes]:
-    """Shard OpenAI Batch JSONL strictly by encoded UTF-8 byte cap (<=200 MB).
+    """Shard OpenAI Batch JSONL by encoded UTF-8 byte cap (<=200 MB) and request cap (<=50,000).
 
     Protects against inline base64 dual-image expansion exceeding the 200 MB
-    file limit well before hitting the 50,000 request-count cap.
+    file limit while also enforcing OpenAI's 50,000 requests-per-file cap.
     """
     require_public_unrestricted_scope(data_scope)
     if type(max_shard_bytes) is not int or max_shard_bytes <= 0 or max_shard_bytes > MAX_OPENAI_BATCH_BYTES:
         raise ValueError(
             f"max_shard_bytes must be an integer between 1 and {MAX_OPENAI_BATCH_BYTES}"
+        )
+    if (
+        type(max_shard_requests) is not int
+        or max_shard_requests <= 0
+        or max_shard_requests > MAX_OPENAI_BATCH_REQUESTS
+    ):
+        raise ValueError(
+            f"max_shard_requests must be an integer between 1 and {MAX_OPENAI_BATCH_REQUESTS}"
         )
     if not requests:
         return []
@@ -71,7 +101,7 @@ def shard_openai_batch_jsonl(
                 f"Single OpenAI batch item {custom_id!r} encodes to {line_len} bytes, "
                 f"exceeding max_shard_bytes={max_shard_bytes}"
             )
-        if current_parts and current_size + line_len > max_shard_bytes:
+        if current_parts and (current_size + line_len > max_shard_bytes or len(current_parts) >= max_shard_requests):
             shards.append(b"".join(current_parts))
             current_parts = [line]
             current_size = line_len
@@ -84,27 +114,65 @@ def shard_openai_batch_jsonl(
     return shards
 
 
+def _fsync_dir(directory: Path) -> None:
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
 def write_openai_batch_shards(
     requests: Sequence[dict[str, Any]],
     output_dir: Path | str,
     *,
     data_scope: str,
     max_shard_bytes: int = DEFAULT_OPENAI_SHARD_BYTES,
+    max_shard_requests: int = MAX_OPENAI_BATCH_REQUESTS,
     prefix: str = "openai_batch",
 ) -> list[Path]:
-    """Write byte-capped OpenAI Batch JSONL shards atomically to output_dir."""
+    """Write byte- and count-capped OpenAI Batch JSONL shards atomically to output_dir."""
+    clean_prefix = _validate_shard_prefix(prefix)
     shards = shard_openai_batch_jsonl(
         requests,
         data_scope=data_scope,
         max_shard_bytes=max_shard_bytes,
+        max_shard_requests=max_shard_requests,
     )
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
+    out_resolved = out.resolve()
     paths: list[Path] = []
     for idx, payload in enumerate(shards):
-        target = out / f"{prefix}_{idx:04d}.jsonl"
-        target.write_bytes(payload)
+        target = out / f"{clean_prefix}_{idx:04d}.jsonl"
+        if target.resolve().parent != out_resolved:
+            raise ValueError(f"Shard path escapes output_dir: {target}")
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=out_resolved,
+                delete=False,
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+            ) as handle:
+                tmp_path = Path(handle.name)
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, target)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
         paths.append(target)
+    if paths:
+        _fsync_dir(out_resolved)
     return paths
 
 

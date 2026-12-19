@@ -279,11 +279,15 @@ def test_hash_chain_tamper_tail_truncation_and_colocated_anchor_rejection(tmp_pa
     assert ledger.verify_chain(anchor_path=anchor_file)["valid"] is True
     ledger.close()
 
-    # Co-located anchors (same dir or subdirectory of writable run dir) MUST be rejected.
+    # Co-located anchors (same dir, subdir, or symlink inside db_dir pointing outside) MUST be rejected.
     with pytest.raises(ValueError, match="co-located"):
         reject_colocated_anchor(db, run_dir / "head.sha256")
     with pytest.raises(ValueError, match="co-located"):
         reject_colocated_anchor(db, run_dir / "anchors" / "head.sha256")
+    inside_symlink = run_dir / "outside_link.sha256"
+    inside_symlink.symlink_to(anchor_file)
+    with pytest.raises(ValueError, match="co-located"):
+        reject_colocated_anchor(db, inside_symlink)
 
     # Simulate attacker deleting tail 2 rows on a copy (dropping append-only trigger).
     trunc_db = tmp_path / "trunc" / "ledger.db"
@@ -357,7 +361,10 @@ def test_codex_runner_with_sqlite_ledger_avoids_json_rewrites(monkeypatch, tmp_p
         assert not runner.structured("generator", "sys", "req1", Generation).relevant  # cache hit
         assert runner.stats["cache_hits"] == 1
         assert runner.stats["model_calls"] == 1
+        assert runner.stats["input_tokens"] == 11
+        assert runner.stats["output_tokens"] == 4
         assert runner.stats["total_tokens"] == 15
+        assert runner.stats["global_ledger_summary"]["model_calls"] == 1
         assert not (tmp_path / "run" / "codex_usage.json").exists()
         with pytest.raises(Exception, match="invocation limit"):
             runner.structured("generator", "sys", "req2", Generation)
@@ -412,11 +419,218 @@ def test_annotation_findings_compare_shared_sqlite_ledger(monkeypatch, tmp_path)
         obs = pilot.compare(tmp_path / "work", records, sqlite_ledger=ledger)
         assert len(obs) == 6
         assert all(item["usage"]["ledger_backend"] == "sqlite-wal-v1" for item in obs)
+        # Slot-local receipts remain strictly scoped to the single attempt.
+        for item in obs:
+            usage = item["usage"]
+            assert usage["model_calls"] == 1
+            assert usage["input_tokens"] == 50
+            assert usage["output_tokens"] == 10
+            assert usage["total_tokens"] == 60
+            assert len(usage["attempts"]) == 1
+            assert "global_ledger_summary" not in usage
+            assert isinstance(item["global_ledger_summary"], dict)
+            view = next(r["views"][item["condition"]] for r in records if r["image"] == item["image"])
+            pilot._verify_attempt(item, view)
         assert ledger.summary()["model_calls"] == 6
         assert ledger.summary()["total_tokens"] == 360
         assert ledger.verify_chain()["valid"] is True
     finally:
         ledger.close()
+
+
+def test_sqlite_ledger_reconcile_flags_cost_over_reservation_within_token_bounds(tmp_path):
+    db = tmp_path / "cost_over.db"
+    with SQLiteLedger(db, max_model_calls=5, max_total_tokens=10_000, max_cost_usd=0.011) as sl:
+        req_id = sl.reserve(
+            role="generator",
+            request_hash="h-cost-over",
+            reserved_input_tokens=1000,
+            reserved_output_tokens=128,
+            reserved_cost_usd=0.011,
+        )
+        with pytest.raises(LedgerBudgetError, match="exceeded"):
+            sl.reconcile(
+                req_id,
+                actual_input_tokens=1000,
+                actual_output_tokens=10,
+                actual_cost_usd=0.02,
+            )
+        summary = sl.summary()
+        assert summary["cost_usd"] == pytest.approx(0.02, abs=1e-12)
+        assert summary["accounting_violation"] is True
+        with pytest.raises(LedgerBudgetError, match="prior"):
+            sl.reserve(
+                role="generator",
+                request_hash="h-blocked",
+                reserved_input_tokens=10,
+                reserved_output_tokens=10,
+                reserved_cost_usd=0.0001,
+            )
+
+
+def test_sqlite_ledger_reserve_never_loosens_persisted_caps_and_tightens_tolerance(tmp_path):
+    db = tmp_path / "caps.db"
+    with SQLiteLedger(db, max_model_calls=2, max_total_tokens=100, max_cost_usd=1.0) as sl:
+        # Caller attempting to loosen persisted caps MUST be rejected.
+        with pytest.raises(LedgerBudgetError, match="max_total_tokens"):
+            sl.reserve(
+                role="g",
+                request_hash="h-tok",
+                reserved_input_tokens=500,
+                reserved_output_tokens=0,
+                reserved_cost_usd=0.1,
+                max_model_calls=99,
+                max_total_tokens=999_999,
+                max_cost_usd=999.0,
+            )
+        with pytest.raises(LedgerBudgetError, match="max_cost_usd"):
+            sl.reserve(
+                role="g",
+                request_hash="h-cost",
+                reserved_input_tokens=10,
+                reserved_output_tokens=0,
+                reserved_cost_usd=50.0,
+                max_cost_usd=999.0,
+            )
+        # Caller CAN tighten below persisted cap.
+        with pytest.raises(LedgerBudgetError, match="max_cost_usd"):
+            sl.reserve(
+                role="g",
+                request_hash="h-tight",
+                reserved_input_tokens=10,
+                reserved_output_tokens=0,
+                reserved_cost_usd=0.5,
+                max_cost_usd=0.25,
+            )
+        sl.reserve(
+            role="g",
+            request_hash="h1",
+            reserved_input_tokens=10,
+            reserved_output_tokens=0,
+            reserved_cost_usd=0.1,
+            max_model_calls=10,
+        )
+        sl.reserve(
+            role="g",
+            request_hash="h2",
+            reserved_input_tokens=10,
+            reserved_output_tokens=0,
+            reserved_cost_usd=0.1,
+            max_model_calls=10,
+        )
+        with pytest.raises(LedgerBudgetError, match="max_model_calls"):
+            sl.reserve(
+                role="g",
+                request_hash="h3",
+                reserved_input_tokens=10,
+                reserved_output_tokens=0,
+                reserved_cost_usd=0.1,
+                max_model_calls=10,
+            )
+        assert sl.summary()["calls"] == 2
+        with pytest.raises(ValueError):
+            sl.reserve(
+                role="g",
+                request_hash="h-nan",
+                reserved_input_tokens=1,
+                reserved_output_tokens=0,
+                reserved_cost_usd=0.0,
+                max_cost_usd=float("nan"),
+            )
+
+    tiny_db = tmp_path / "tiny.db"
+    with SQLiteLedger(tiny_db, max_cost_usd=1e-12) as tiny:
+        with pytest.raises(LedgerBudgetError, match="max_cost_usd"):
+            tiny.reserve(
+                role="g",
+                request_hash="h-tiny",
+                reserved_input_tokens=1,
+                reserved_output_tokens=0,
+                reserved_cost_usd=2e-12,
+            )
+
+
+def test_annotation_findings_compare_respects_persisted_sqlite_caps(monkeypatch, tmp_path):
+    monkeypatch.setattr(codex_backend.shutil, "which", lambda exe: "/mock/bin/codex")
+    monkeypatch.setattr(
+        codex_backend.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="codex-cli test\n", stderr=""),
+    )
+
+    class FakeProc:
+        pid = 900003
+
+        def __init__(self, command, **kwargs):
+            self.output = Path(command[command.index("--output-last-message") + 1])
+            self.returncode = 0
+
+        def communicate(self, prompt=None, timeout=None):
+            self.output.write_text(json.dumps({"sentences": []}), encoding="utf-8")
+            return json.dumps({"type": "turn.completed", "usage": {"input_tokens": 50, "output_tokens": 10}}) + "\n", ""
+
+    monkeypatch.setattr(codex_backend.subprocess, "Popen", FakeProc)
+    from finetune_data_lab import chestxdet, findings_facts as language
+
+    def fake_record(idx: int):
+        row = {
+            "file_name": f"img{idx}.png",
+            "syms": ["Effusion"],
+            "boxes": [[10, 5, 30, 80]],
+            "polygons": [[[10, 5], [10, 5], [30, 5], [30, 80], [10, 80], [10, 5]]],
+        }
+        views = {
+            cond: {**chestxdet.derive(row, 100, 100, cond), "status": "accepted"}
+            for cond in language.CONDITIONS
+        }
+        return {"image": f"img{idx}.png", "comparison_selected": True, "views": views}
+
+    records = [fake_record(0), fake_record(1)]
+    with SQLiteLedger(tmp_path / "capped.db", max_model_calls=2, max_total_tokens=2000) as sl:
+        obs = pilot.compare(tmp_path / "work", records, sqlite_ledger=sl)
+        assert len(obs) == 6
+        assert sl.summary()["model_calls"] == 2
+        assert sl.summary()["total_tokens"] == 120
+        assert sum(1 for item in obs if item["status"] == "error") == 4
+        # Error slots without reservations must report slot-local 0 calls / 0 tokens.
+        for item in obs:
+            if item["status"] == "error":
+                assert item["usage"]["model_calls"] == 0
+                assert item["usage"]["total_tokens"] == 0
+                assert item["usage"]["input_tokens"] == 0
+                assert item["usage"]["output_tokens"] == 0
+                assert item["global_ledger_summary"]["model_calls"] == 2
+
+
+def test_codex_unknown_usage_keeps_slot_input_tokens_consistent(monkeypatch, tmp_path):
+    monkeypatch.setattr(codex_backend.shutil, "which", lambda exe: "/mock/bin/codex")
+    monkeypatch.setattr(
+        codex_backend.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="codex-cli test\n", stderr=""),
+    )
+
+    class FakeNoUsageProc:
+        pid = 900004
+
+        def __init__(self, command, **kwargs):
+            self.returncode = 1
+
+        def communicate(self, prompt=None, timeout=None):
+            return "", "boom"
+
+    monkeypatch.setattr(codex_backend.subprocess, "Popen", FakeNoUsageProc)
+    with SQLiteLedger(tmp_path / "unk.db", max_model_calls=3, max_total_tokens=100_000) as sl:
+        settings = Settings(backend="codex", max_model_calls=3, max_total_tokens=100_000, retries=0, codex_unknown_usage_tokens=1024)
+        runner = CodexRunner(settings, tmp_path / "slot1", sqlite_ledger=sl)
+        with pytest.raises(Exception):
+            runner.structured("generator", "sys", "req1", Generation)
+        stats = runner.stats
+        assert stats["model_calls"] == 1
+        assert stats["input_tokens"] == 1024
+        assert stats["output_tokens"] == 0
+        assert stats["total_tokens"] == 1024
+        assert stats["unknown_usage_attempts"] == 1
 
 
 # --- M01-M10 Semantic vs Cosmetic Contract Mutation Tests ---

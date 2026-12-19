@@ -42,6 +42,7 @@ def strict_schema(schema: dict) -> dict:
 
 class CodexRunner:
     sqlite_ledger = None
+    _slot_cache_hits = 0
 
     def __init__(self, settings: Settings, root: Path, *, sqlite_ledger=None):
         self.settings = settings
@@ -49,6 +50,7 @@ class CodexRunner:
         self.cache = self.root / "agent_cache"
         self.cache.mkdir(parents=True, exist_ok=True)
         self.sqlite_ledger = sqlite_ledger
+        self._slot_cache_hits = 0
         self.ledger_path = self.root / "codex_usage.json"
         if self.sqlite_ledger is not None:
             self._init_sqlite_ledger()
@@ -109,6 +111,11 @@ class CodexRunner:
         summary = self.sqlite_ledger.summary()
         prefix = f"codex:{self.root.resolve()}:"
         attempts = []
+        slot_model_calls = 0
+        slot_input_tokens = 0
+        slot_output_tokens = 0
+        slot_total_tokens = 0
+        slot_unknown_usage_attempts = 0
         for row in self.sqlite_ledger.list_reservations():
             if not row["request_id"].startswith(prefix):
                 continue
@@ -117,26 +124,46 @@ class CodexRunner:
                 parsed = json.loads(row["usage_json"])
                 if isinstance(parsed, list):
                     usage_list = parsed
+            is_reconciled = row["status"] == "reconciled"
+            is_unknown = is_reconciled and row["usage_known"] == 0
+            slot_model_calls += int(row.get("effective_call", 0))
+            if is_reconciled:
+                inp = int(row.get("actual_input_tokens") or 0)
+                out = int(row.get("actual_output_tokens") or 0)
+                slot_input_tokens += inp
+                slot_output_tokens += out
+                slot_total_tokens += inp + out
+                if is_unknown:
+                    slot_unknown_usage_attempts += 1
+            elif row["status"] == "reserved":
+                inp = int(row.get("effective_input_tokens") or 0)
+                out = int(row.get("effective_output_tokens") or 0)
+                slot_input_tokens += inp
+                slot_output_tokens += out
+                slot_total_tokens += inp + out
             attempts.append({
                 "request": row["request_hash"],
                 "role": row["role"],
                 "attempt": 0,
                 "status": row["reason"] or ("started" if row["status"] == "reserved" else "complete"),
-                "accounted": row["status"] == "reconciled",
+                "accounted": is_reconciled,
                 "usage_known": bool(row["usage_known"]) if row["usage_known"] is not None else False,
                 "usage": usage_list,
                 **({"conservative_token_charge": row["actual_input_tokens"]}
-                   if row["status"] == "reconciled" and row["usage_known"] == 0 else {}),
+                   if is_unknown else {}),
             })
         self.ledger = {
             "backend": "codex",
-            "model_calls": summary["model_calls"],
-            "total_tokens": summary["total_tokens"],
-            "cache_hits": summary["cache_hits"],
-            "unknown_usage_attempts": summary["unknown_usage_attempts"],
+            "model_calls": slot_model_calls,
+            "input_tokens": slot_input_tokens,
+            "output_tokens": slot_output_tokens,
+            "total_tokens": slot_total_tokens,
+            "cache_hits": self._slot_cache_hits,
+            "unknown_usage_attempts": slot_unknown_usage_attempts,
             "attempts": attempts,
             "cost_usd": None,
             "ledger_backend": "sqlite-wal-v1",
+            "global_ledger_summary": summary,
             "token_limit_semantics": "Stop before next invocation after reported usage reaches limit; not a per-turn token cap",
         }
 
@@ -182,6 +209,11 @@ class CodexRunner:
     def stats(self):
         if self.sqlite_ledger is not None:
             self._refresh_sqlite_view()
+            return {k: v for k, v in self.ledger.items() if k != "attempts"} | {
+                "cli_version": self.version,
+                "generator_model": self.settings.codex_generator_model or "Codex default",
+                "judge_model": self.settings.codex_judge_model or "Codex default (separate invocation)",
+            }
         usage = [u for attempt in self.ledger["attempts"] for u in attempt.get("usage", [])]
         return {k: v for k, v in self.ledger.items() if k != "attempts"} | {
             "input_tokens": sum(u["input_tokens"] for u in usage),
@@ -230,6 +262,7 @@ class CodexRunner:
         if cached.exists():
             result = schema.model_validate(read_json(cached), strict=True)
             if self.sqlite_ledger is not None:
+                self._slot_cache_hits += 1
                 self.sqlite_ledger.increment_cache_hit(request_hash=key)
                 self._refresh_sqlite_view()
             else:

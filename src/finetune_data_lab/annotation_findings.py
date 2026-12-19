@@ -130,7 +130,10 @@ def _observation(root, job, *, sqlite_ledger=None, max_model_calls: int = 1):
     finally:
         runner.close()
     if sqlite_ledger is not None:
-        result["usage"] = dict(runner.ledger)
+        ledger_snapshot = dict(runner.ledger)
+        ledger_snapshot.pop("global_ledger_summary", None)
+        result["usage"] = ledger_snapshot
+        result["global_ledger_summary"] = sqlite_ledger.summary()
     else:
         result["usage"] = read_json(folder / "codex_usage.json")
     write_json(result_path, result)
