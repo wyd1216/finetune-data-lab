@@ -17,6 +17,8 @@ import hashlib
 import json
 import xml.etree.ElementTree as ET
 
+from .xml_safe import parse_xml_bytes
+
 
 ATTRIBUTION_VERSION = "jats-attribution-1"
 MAX_XML_BYTES = 10_000_000
@@ -69,14 +71,14 @@ def extract_jats_attribution(article_xml: bytes) -> dict:
     multiple front/article-meta/title structures are rejected. The result is
     attribution evidence, not a license allowlist decision or proof of rights.
     """
-    if (not isinstance(article_xml, bytes) or not article_xml
-            or len(article_xml) > MAX_XML_BYTES or b"\x00" in article_xml
-            or b"<!ENTITY" in article_xml.upper()):
-        raise ValueError("Expected bounded XML bytes without entity declarations or NULs")
-    try:
-        root = ET.fromstring(article_xml)
-    except ET.ParseError as exc:
-        raise ValueError("Invalid attribution XML") from exc
+    root = parse_xml_bytes(
+        article_xml,
+        max_bytes=MAX_XML_BYTES,
+        max_nodes=MAX_XML_NODES,
+        max_depth=MAX_XML_DEPTH,
+        allow_external_doctype=True,
+        error_factory=ValueError,
+    )
     namespace, local = _name(root.tag)
     if local != "article":
         raise ValueError("Attribution XML must have an article root")

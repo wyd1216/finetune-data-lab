@@ -356,7 +356,7 @@ def test_old_receipt_cannot_be_upgraded_by_changing_version_and_checksums():
         verify_phase_receipt(record, receipt)
 
 
-@pytest.mark.parametrize("version", [None, True, [], {}, "pmc-case-phase-0", "pmc-case-phase-3"])
+@pytest.mark.parametrize("version", [None, True, [], {}, "pmc-case-phase-0", "pmc-case-phase-4"])
 def test_unknown_or_malformed_phase_versions_fail_closed(version):
     record = case()
     receipt = build_phase_receipt(record)

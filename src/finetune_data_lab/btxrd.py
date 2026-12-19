@@ -25,6 +25,7 @@ from .models import EvidenceRecord, Settings, TaskSpec
 from .network import DownloadLimit, FetchError, Fetcher
 from .quality import inspect_image_bytes
 from .storage import write_json
+from .xml_safe import parse_xml_bytes
 
 BTXRD_POLICY_VERSION = "btxrd-original-v1-2"
 METADATA_URL = "https://api.figshare.com/v2/articles/27865398/versions/1"
@@ -103,12 +104,12 @@ def _safe_members(archive: zipfile.ZipFile, *, max_total: int = 1_200_000_000,
 
 
 def _xml(payload: bytes) -> ET.Element:
-    if b"<!DOCTYPE" in payload.upper() or b"<!ENTITY" in payload.upper():
-        raise FetchError("XLSX XML declarations/entities are unsupported")
-    try:
-        return ET.fromstring(payload)
-    except ET.ParseError as exc:
-        raise FetchError("Malformed XLSX XML") from exc
+    return parse_xml_bytes(
+        payload,
+        max_bytes=16_000_000,
+        max_nodes=2_000_000,
+        error_factory=FetchError,
+    )
 
 
 def _column_index(reference: str) -> int:

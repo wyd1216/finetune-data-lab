@@ -12,11 +12,13 @@ import re
 from collections import defaultdict
 
 from .case_evidence import verify_case_linkage
+from .jats_dom import PANEL_SLICE_CHARS, is_panel_limited
 from .models import EvidenceRecord
 
 LEGACY_CASE_PHASE_VERSION = "pmc-case-phase-1"
 CASE_PHASE_VERSION = "pmc-case-phase-2"
-SUPPORTED_CASE_PHASE_VERSIONS = (LEGACY_CASE_PHASE_VERSION, CASE_PHASE_VERSION)
+JATS_DOM_CASE_PHASE_VERSION = "pmc-case-phase-3"
+SUPPORTED_CASE_PHASE_VERSIONS = (LEGACY_CASE_PHASE_VERSION, CASE_PHASE_VERSION, JATS_DOM_CASE_PHASE_VERSION)
 # The original patterns and xref parser remain frozen for historical receipts.
 _PATTERNS = {
     "pre_treatment": r"\bpre[\s-]*(?:operative|treatment|intervention)\b|\bbefore\s+(?:the\s+)?(?:biopsy|surgery|operation|treatment)\b",
@@ -43,6 +45,7 @@ _PATTERNS_V2 = {
 _RULES_BY_VERSION = {
     LEGACY_CASE_PHASE_VERSION: _RULES,
     CASE_PHASE_VERSION: {key: re.compile(value, re.I) for key, value in _PATTERNS_V2.items()},
+    JATS_DOM_CASE_PHASE_VERSION: {key: re.compile(value, re.I) for key, value in _PATTERNS_V2.items()},
 }
 _CITATION_PATTERN = (
     r"\b(?:figures?|figs?)\.?\s*\d+[a-z]?\b"
@@ -97,6 +100,15 @@ PHASE_RULES_SHA256_BY_VERSION = {
         "biopsy_modifier_scope": "at_most_three_literal_bone_core_needle_modifiers",
         "before_biopsy_scope": "biopsy_match_contained_in_explicit_before_phrase_is_not_a_procedure_signal",
     }),
+    JATS_DOM_CASE_PHASE_VERSION: _digest({
+        **_RULESET,
+        "version": JATS_DOM_CASE_PHASE_VERSION,
+        "patterns": _PATTERNS_V2,
+        "biopsy_modifier_scope": "at_most_three_literal_bone_core_needle_modifiers",
+        "before_biopsy_scope": "biopsy_match_contained_in_explicit_before_phrase_is_not_a_procedure_signal",
+        "xref_scope": "dom_ast_exact_xref_spans_with_tail_offset_slice",
+        "panel_slice_chars": PANEL_SLICE_CHARS,
+    }),
 }
 
 
@@ -114,11 +126,88 @@ def _sentences(text: str, citations: list[tuple[int, int]]) -> list[tuple[int, i
     return spans
 
 
-def _body_scopes(linkage: dict) -> tuple[dict[str, list[dict]], list[dict]]:
-    """Bind only unambiguous literal xref text to existing normalized paragraphs.
+def _body_scopes_from_spans(linkage: dict, paragraphs: dict[str, dict], grouped: dict[str, list[dict]],
+                            citations_by_paragraph: dict[str, list[tuple[int, int]]]) -> tuple[dict[str, list[dict]], list[dict]]:
+    scopes, blind_spots = defaultdict(list), []
+    spans_by_paragraph = defaultdict(list)
+    if isinstance(linkage.get("xref_spans"), list):
+        for entry in linkage["xref_spans"]:
+            spans_by_paragraph[entry["paragraph_locator"]].append(entry)
+    for locator, refs in grouped.items():
+        text = paragraphs[locator]["text"]
+        citations = citations_by_paragraph[locator]
+        entries = spans_by_paragraph.get(locator)
+        if not entries:
+            nodes = {}
+            for ref in refs:
+                node = nodes.setdefault(ref["xref_locator"], {
+                    "rids": [],
+                    "span": ref["xref_span"],
+                    "xref_text": ref["xref_text"],
+                })
+                node["rids"].append(ref["figure_id"])
+            entries = [
+                {
+                    "paragraph_locator": locator,
+                    "xref_locator": node_locator,
+                    "rids": node["rids"],
+                    "span": node["span"],
+                    "xref_text": node["xref_text"],
+                }
+                for node_locator, node in nodes.items()
+            ]
+        sentences = _sentences(text, citations)
+        resolved = []
+        for entry in entries:
+            a, b = entry["span"]
+            resolved.append((entry, (a, b)))
+        for entry, (a, b) in resolved:
+            index = next((i for i, (start, end) in enumerate(sentences) if start <= a < end), None)
+            if index is None:
+                continue
+            start, end = sentences[index]
+            rest = text[start:a] + text[b:end]
+            rest = re.sub(r"\b(?:figures?|figs?)\b", "", rest, flags=re.I)
+            if not re.search(r"[a-z]", rest, re.I) and index:
+                start = sentences[index - 1][0]
+            target_ids = {
+                rid
+                for other, (c, _) in resolved
+                if start <= c < end
+                for rid in other["rids"]
+            }
+            panel_limited = is_panel_limited(entry["xref_text"], text, (a, b))
+            use = len(target_ids) == 1
+            scope = {
+                "paragraph_locator": locator,
+                "paragraph_sha256": _sha(text.encode()),
+                "xref_locator": entry["xref_locator"],
+                "xref_text": entry["xref_text"],
+                "xref_span": [a, b],
+                "sentence_span": [start, end],
+                "text": text[start:end],
+                "figure_ids_in_sentence": sorted(target_ids),
+                "phase_signals_used": use,
+                "scope_coverage": "panel_limited" if panel_limited else "whole_figure_reference",
+            }
+            if not use:
+                blind_spots.append({
+                    "paragraph_locator": locator,
+                    "xref_locator": entry["xref_locator"],
+                    "figure_ids": sorted(target_ids),
+                    "reason": "multiple_figures_in_same_sentence",
+                })
+            for rid in entry["rids"]:
+                scopes[rid].append(scope)
+    return dict(scopes), blind_spots
 
-    A numeric occurrence elsewhere in prose is never used as a figure citation.
-    Missing/ambiguous matching is disclosed instead of using the whole paragraph.
+
+def _body_scopes(linkage: dict, *, version: str = CASE_PHASE_VERSION) -> tuple[dict[str, list[dict]], list[dict]]:
+    """Bind xref locations to normalized paragraphs using versioned matching rules.
+
+    Legacy v1/v2 bind only unambiguous literal xref text inside figure citations.
+    v3 consumes DOM AST ``xref_spans`` (or per-binding ``xref_span``) directly
+    and classifies ``panel_limited`` from ``text[end:end+24]``.
     """
     references = linkage.get("figure_reference_bindings")
     if references is None:
@@ -127,6 +216,15 @@ def _body_scopes(linkage: dict) -> tuple[dict[str, list[dict]], list[dict]]:
     grouped = defaultdict(list)
     for reference in references:
         grouped[reference["paragraph_locator"]].append(reference)
+    if version == JATS_DOM_CASE_PHASE_VERSION and (
+        isinstance(linkage.get("xref_spans"), list)
+        or (references and all("xref_span" in ref for ref in references))
+    ):
+        citations_by_paragraph = {
+            locator: [m.span() for m in _CITATION.finditer(paragraphs[locator]["text"])]
+            for locator in grouped
+        }
+        return _body_scopes_from_spans(linkage, paragraphs, grouped, citations_by_paragraph)
     scopes, blind_spots = defaultdict(list), []
     for locator, refs in grouped.items():
         text = paragraphs[locator]["text"]
@@ -263,7 +361,7 @@ def build_phase_receipt(record: EvidenceRecord, *, version: str = CASE_PHASE_VER
     linkage = record.metadata.get("case_linkage")
     if not isinstance(linkage, dict):
         raise ValueError("phase receipts require a validated single-case linkage")
-    scopes, blind_spots = _body_scopes(linkage)
+    scopes, blind_spots = _body_scopes(linkage, version=version)
     figures = [_figure_receipt(f, [b for b in linkage["image_bindings"] if b["figure_id"] == f["figure_id"]],
                                scopes.get(f["figure_id"], []), blind_spots, version=version) for f in linkage["figures"]]
     receipt = {
