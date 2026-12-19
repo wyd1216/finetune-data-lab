@@ -1,5 +1,6 @@
 """Synthetic adapter checks only; real framework acceptance runs separately."""
 import copy
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -45,10 +46,13 @@ def fixture(tmp_path):
     for index,color in enumerate(((10,20,30),(90,100,110))):
         relative=f'images/clean-{index}.png';path=trial/relative;path.parent.mkdir(exist_ok=True)
         Image.new('RGB',(7,5),color).save(path)
+        mask_rel=f'reference_masks/PRIVATE-{index}.png';mask_path=trial/mask_rel;mask_path.parent.mkdir(exist_ok=True)
+        mask=Image.new('L',(7,5),0);mask.paste(255,(1,1,6,4));mask.save(mask_path)
         sample={'id':f'PRIVATE-PATIENT-{index}','split':'development_evaluation_only','training_eligible':False,
             'question':QUESTION,'answer':'[142, 200, 858, 800]','images':[relative],
+            'image_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
             'reference_only':{'pixel_bbox':[1,1,6,4],'normalized_bbox':[142,200,858,800],
-                'mask_sha256':'a'*64,'reference_mask':f'reference_masks/PRIVATE-{index}.png',
+                'mask_sha256':hashlib.sha256(mask_path.read_bytes()).hexdigest(),'reference_mask':mask_rel,
                 'source_patient_id':f'PRIVATE-PATIENT-{index}',
                 'source_clinical_record':{'diagnosis':'PRIVATE-SOURCE-CLINICAL'},
                 'source_CT_SOP_UID':'1.2.3.999.PRIVATE'}}
@@ -78,8 +82,10 @@ def test_eval_adapters_are_only_copied_into_temporary_loader_train_view(tmp_path
     cases=framework._view(trial,scratch,question=QUESTION)
     assert len(cases)==2 and cases[0]['geometry']['normalized_bbox']==[142,200,858,800]
     assert cases[0]['geometry']['source_bbox_in_processed_space']==[128.0,179.2,768.0,716.8]
-    assert rows(scratch/'trl/train.jsonl')==rows(trial/'trl/eval.jsonl')
-    assert rows(scratch/'llamafactory/train.jsonl')==rows(trial/'llamafactory/eval.jsonl')
+    expected_trl=[{**row,'images':[f'images/input-{i:04d}.png']} for i,row in enumerate(rows(trial/'trl/eval.jsonl'))]
+    expected_lf=[{**row,'images':[f'images/input-{i:04d}.png']} for i,row in enumerate(rows(trial/'llamafactory/eval.jsonl'))]
+    assert rows(scratch/'trl/train.jsonl')==expected_trl
+    assert rows(scratch/'llamafactory/train.jsonl')==expected_lf
     assert not (trial/'trl/train.jsonl').exists() and snapshot(trial)==before
     for name in ('trl/train.jsonl','llamafactory/train.jsonl','dataset_info.json'):
         text=(scratch/name).read_text()

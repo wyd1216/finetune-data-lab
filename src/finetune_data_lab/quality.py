@@ -127,21 +127,33 @@ def _connected_components(records: list[EvidenceRecord], image_root: Path | None
 
     def inspect(reference):
         path = Path(image_root) / reference.path if image_root is not None else Path(reference.path)
-        if native_gray16:
-            raw = path.read_bytes()
-            if raw.startswith(b"\x89PNG\r\n\x1a\n") and raw[24:26] == bytes([16, 0]):
-                from .grayscale16 import native_png16
-                _, info = native_png16(raw)
-                if info["sha256"] != reference.sha256:
-                    raise ValueError("image hash mismatch")
-                return info | {"pixel_sha256": info["native_pixel_sha256"],
-                               "pixel_digest_version": info["native_pixel_digest_version"]}
-        return inspect_image(path, reference.sha256)
+        if not native_gray16:
+            return inspect_image(path, reference.sha256)
+        raw = path.read_bytes()
+        info = inspect_image_bytes(raw, reference.sha256)
+        if (len(raw) >= 26 and raw[:8] == b"\x89PNG\r\n\x1a\n"
+                and raw[8:16] == b"\x00\x00\x00\rIHDR" and raw[24:26] == bytes([16, 0])):
+            from .grayscale16 import native_png16
+            try:
+                _, native_info = native_png16(raw)
+            except ValueError:
+                return info
+            if native_info["sha256"] != reference.sha256:
+                raise ValueError("image hash mismatch")
+            return info | {
+                "native_pixel_sha256": native_info["native_pixel_sha256"],
+                "native_pixel_digest_version": native_info["native_pixel_digest_version"],
+            }
+        return info
 
     for record in sorted(records, key=lambda r: r.id):
         keys = [("image", image.sha256) for image in record.images]
         inspections[record.id] = [inspect(image) for image in record.images]
-        keys.extend(("pixels", info["pixel_sha256"]) for info in inspections[record.id])
+        for info in inspections[record.id]:
+            if "native_pixel_sha256" in info:
+                keys.append(("native_pixels", info["native_pixel_sha256"]))
+            else:
+                keys.append(("pixels", info["pixel_sha256"]))
         # Public document identifiers retain meaning across source connectors;
         # anonymous patient/study IDs below remain strictly source-scoped.
         public_keys = record.metadata.get("global_document_keys", [])
@@ -199,9 +211,14 @@ def exclude_benchmark_groups(records: list[EvidenceRecord], manifest: dict
     components, inspections = _connected_components(records, native_gray16="raw_images" in manifest)
     kept, issues = [], []
     for component in components:
-        matched = {field: sorted({info[field] for record in component
-                                 for info in inspections[record.id]} & hashes)
-                   for field, hashes in identities.items()}
+        matched = {
+            "sha256": sorted({info["sha256"] for record in component
+                              for info in inspections[record.id]} & identities["sha256"]),
+            "pixel_sha256": sorted({value for record in component
+                                    for info in inspections[record.id]
+                                    for value in (info["pixel_sha256"], info.get("native_pixel_sha256"))
+                                    if value is not None} & identities["pixel_sha256"]),
+        }
         matched_documents = sorted({value for record in component
                                     for value in record_documents.get(record.id, set())} & document_ids)
         matched_raw = sorted({info["sha256"] for record in component

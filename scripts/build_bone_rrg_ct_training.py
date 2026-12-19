@@ -456,7 +456,7 @@ Use is limited to local noncommercial research. The package retains attribution 
     print(summary, flush=True)
 
 
-def verify(publish, datasets, metadata):
+def verify(publish, datasets, metadata, *, run_root=None):
     manifest = read_json(publish / "manifest.json")
     validation = read_json(publish.with_suffix(".validation.json"))
     require(manifest["version"] == VERSION and sha(publish / "manifest.json") == validation["manifest_sha256"],
@@ -468,6 +468,13 @@ def verify(publish, datasets, metadata):
     known, deny, denied_hashes, held_studies, parents = source_pool(datasets / "bone_tumor/candidates", holdout)
     require(parents == manifest["parents"] and sha(holdout / "manifest.json") == manifest["frozen_holdout_sha256"],
             "Parent or holdout pin changed")
+    runs = Path(__file__).resolve().parents[1] / "runs" if run_root is None else Path(run_root)
+    history = index(datasets, runs, excluding=publish)
+    deny.update(key.split(":", 1)[1] for key in history["usage"]
+                if key.startswith("CancerVerse:") and not permitted(key, "train", history))
+    denied_hashes.update(excluded_images(history, "train"))
+    held_studies.update(key.split(":", 1)[1] for key, usages in history["exam_uses"].items()
+                        if key.startswith("CancerVerse:") and not eligible_role(usages, "train"))
     controls, _ = negative_candidates(metadata, known, deny, held_studies)
     sources = {row["study_id"]: row for row in [r for _, _, r in known] + controls}
     reports = read_lines(publish / "train.jsonl")
@@ -475,6 +482,7 @@ def verify(publish, datasets, metadata):
     for row, label, clinical in zip(reports, read_lines(publish / "labels.jsonl"),
                                     read_lines(publish / "clinical_evidence.jsonl"), strict=True):
         exam = row["exam_id"]
+        require(exam in sources, f"CT exam {exam} missing from replayed candidate pool (history index may have drifted)")
         source = sources[exam]
         require(label["exam_id"] == clinical["exam_id"] == exam and exam not in held_studies
                 and source["source_patient_group"] not in deny and row["patient_id"] == "CancerVerse:" + source["source_patient_group"],
@@ -486,10 +494,38 @@ def verify(publish, datasets, metadata):
                 and clinical["supported_quotes"] == quotes and (row["findings"], row["impression"]) == (sections or expected),
                 "Published Findings, Impression or source report did not replay")
         receipt = read_json(safe(publish, label["source_receipt"]))
-        require(row["images"] == [v["path"] for v in label["volumes"]]
-                and [v["phase"] for v in label["volumes"]] == [v["phase"] for v in source["source_volumes"]]
-                and receipt["study_id"] == exam and not denied_hashes & {v["sha256"] for v in label["volumes"]},
+        volumes = label.get("volumes")
+        require(isinstance(volumes, list) and all(isinstance(v, dict) for v in volumes),
                 "Wrong CT phase, exam or image binding")
+        require(row["images"] == [v.get("path") for v in volumes]
+                and [v.get("phase") for v in volumes] == [v["phase"] for v in source["source_volumes"]]
+                and receipt["study_id"] == exam,
+                "Wrong CT phase, exam or image binding")
+        denied_lower = {h.strip().lower() for h in denied_hashes if isinstance(h, str) and h.strip()}
+        publish_root = publish.resolve(strict=True)
+        for v in volumes:
+            require(isinstance(v.get("sha256"), str),
+                    "Wrong CT phase, exam or image binding: missing image hash")
+            vol_sha = v["sha256"].strip().lower()
+            require(re.fullmatch(r"[0-9a-f]{64}", vol_sha) is not None,
+                    "Wrong CT phase, exam or image binding: invalid image hash")
+            require(vol_sha not in denied_lower,
+                    "Wrong CT phase, exam or image binding: denied image hash")
+            require(isinstance(v.get("path"), str) and v["path"].strip(),
+                    "Wrong CT phase, exam or image binding: missing volume path")
+            try:
+                vol_file = safe(publish_root, v["path"])
+            except FileNotFoundError as exc:
+                raise ValueError("Wrong CT phase, exam or image binding: missing volume file") from exc
+            vol_rel = vol_file.relative_to(publish_root).as_posix()
+            pinned_sha = manifest["files"].get(vol_rel)
+            require(isinstance(pinned_sha, str) and re.fullmatch(r"[0-9a-f]{64}", pinned_sha.strip().lower()) is not None,
+                    "Wrong CT phase, exam or image binding: missing volume manifest pin")
+            pinned_lower = pinned_sha.strip().lower()
+            require(not vol_file.is_symlink() and pinned_lower == vol_sha,
+                    "Wrong CT phase, exam or image binding: volume hash mismatch")
+            require(pinned_lower not in denied_lower,
+                    "Wrong CT phase, exam or image binding: denied image hash")
         phase_order(source | {"images": row["images"]}, receipt)
     return {"status": "passed", "ct_exams_replayed": len(reports), "heldout_overlap": 0,
             "manifest_sha256": validation["manifest_sha256"]}

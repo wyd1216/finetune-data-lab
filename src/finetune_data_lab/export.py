@@ -715,7 +715,7 @@ def publish_dataset(samples: list[AcceptedSample | SourceSupervisedSample | Acce
         metadata["pmc_pairing_mode"] = ("single_case" if cases == len(pmc_records)
                                         else "mixed" if cases else "figure")
     _validate_pmc_pairing(records, metadata.get("pmc_pairing_mode"), metadata.get("pmc_required_modalities"))
-    if any(record.metadata.get("case_linkage", {}).get("version") == "pmc-single-case-4"
+    if any(isinstance(link := record.metadata.get("case_linkage"), dict) and link.get("version") == "pmc-single-case-4"
            for record in records) and metadata.get("qa_contract") != CLINICAL_CLAIM_QUALITY_VERSION:
         raise ValueError("Single-modality case linkage requires image-claims-2/schema 5")
     if claim_mode:
@@ -1125,11 +1125,12 @@ def verify_export(output: Path) -> dict:
     by_id = {item.id: item for item in sources}
     pairing_mode = manifest.get("metadata", {}).get("pmc_pairing_mode")
     _validate_pmc_pairing(sources, pairing_mode, manifest.get("metadata", {}).get("pmc_required_modalities"))
-    if any(record.metadata.get("case_linkage", {}).get("version") == "pmc-single-case-4"
+    if any(isinstance(record.metadata.get("case_linkage"), dict)
+           and record.metadata["case_linkage"].get("version") == "pmc-single-case-4"
            for record in sources) and schema_version != 5:
         raise ValueError("Single-modality case linkage requires image-claims-2/schema 5")
-    if pairing_mode is not None and any(_is_case_record(record) for record in sources) and schema_version not in {2, 4, 5}:
-        raise ValueError("case package requires dataset schema version 2 or 4 and per-sample audits")
+    if any(_is_case_record(record) for record in sources) and schema_version not in {2, 4, 5}:
+        raise ValueError("case package requires dataset schema version 2, 4, or 5 and per-sample audits")
     for record in sources:
         if not claim_mode and any(k.startswith("case_cohort") or k == "whole_figure_gate" for k in record.metadata):
             raise ValueError("Cohort source extension requires schema 4")

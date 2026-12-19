@@ -15,6 +15,7 @@ from . import btxrd, btxrd_quality
 from .models import EvidenceRecord, ImageRef
 from .network import FetchError
 from .quality import PIXEL_DIGEST_VERSION, exclude_benchmark_groups, inspect_image
+from .source_isolation import reserved_bytes
 
 LOADER_VERSION = 'btxrd-quality-index-loader-1'
 _INDEX_VERSION = 'btxrd-quality-index-1'
@@ -119,8 +120,10 @@ def _validate_source_row(row: dict, labels: dict, number: int, source_files: dic
         raise ValueError(f'Source class disagrees with XLSX: {image_id}')
     image = row.get('image')
     if image is not None:
+        if not isinstance(image, dict) or not isinstance(image.get('integrity'), dict):
+            raise ValueError(f'Original image locator/digest mismatch: {image_id}')
         name = f'images/{image_id}'
-        integrity = image.get('integrity', {})
+        integrity = image['integrity']
         entry = source_files.get(name, {})
         if (image.get('path') != name or image.get('archive_member') != 'BTXRD/images/' + image_id or
                 not entry or integrity.get('sha256') != entry.get('sha256') or integrity.get('bytes') != entry.get('bytes')):
@@ -268,23 +271,32 @@ def load_btxrd_quality_index(index: Path, *, benchmark_manifest: dict | None = N
     excluded = []
     blocked = False
     if benchmark_manifest is not None:
-        # Validates the benchmark schema even if all source rows were quarantined.
-        exclude_benchmark_groups([], benchmark_manifest)
-        # The complete cohort participates before eligible filtering. Two known
-        # unsupported-format originals cannot be decoded by the grouping helper;
-        # their frozen byte/pixel identities still conservatively exclude BTXRD.
+        # Validates images, raw_images, and undecodable_images even if all source rows were quarantined.
+        protected = {h.strip().lower() for h in reserved_bytes(benchmark_manifest) if isinstance(h, str) and h.strip()}
+        # The complete cohort participates before eligible filtering. Unsupported-format
+        # or undecodable originals still conservatively exclude the entire BTXRD group.
         cohort = [_record(row, source, source_manifest, source_ref, index_sha, files) for row in decisions.values()
-                  if (row.get('image') or {}).get('valid') is True]
+                  if isinstance(row.get('image'), dict) and row['image'].get('valid') is True]
         retained, excluded = exclude_benchmark_groups(cohort, benchmark_manifest)
         blocked = bool(cohort) and not retained
-        benchmark_hashes = {field: {item[field] for item in benchmark_manifest['images']} for field in ('sha256', 'pixel_sha256')}
-        matches = {field: sorted({(row.get('image') or {}).get('integrity', {}).get(field) for row in decisions.values()}
-                                & benchmark_hashes[field]) for field in benchmark_hashes}
-        if any(matches.values()):
+        benchmark_pixels = {item['pixel_sha256'].strip().lower() for item in benchmark_manifest['images']
+                            if isinstance(item.get('pixel_sha256'), str) and item['pixel_sha256'].strip()}
+        row_bytes, row_pixels = set(), set()
+        for row in decisions.values():
+            image = row.get('image')
+            integrity = image.get('integrity') if isinstance(image, dict) else None
+            if isinstance(integrity, dict):
+                if isinstance(integrity.get('sha256'), str) and integrity['sha256'].strip():
+                    row_bytes.add(integrity['sha256'].strip().lower())
+                if isinstance(integrity.get('pixel_sha256'), str) and integrity['pixel_sha256'].strip():
+                    row_pixels.add(integrity['pixel_sha256'].strip().lower())
+        matched_bytes = sorted(row_bytes & protected)
+        matched_pixels = sorted(row_pixels & benchmark_pixels)
+        if matched_bytes or matched_pixels:
             blocked = True
             excluded.append({'stage': 'benchmark_exclusion', 'reason': 'full_original_source_group_identity_match',
                              'source_group': btxrd.GROUP_ID, 'source_record_count': len(decisions),
-                             'matched_image_sha256': matches['sha256'], 'matched_pixel_sha256': matches['pixel_sha256']})
+                             'matched_image_sha256': matched_bytes, 'matched_pixel_sha256': matched_pixels})
     selected = [] if blocked else [row for row in decisions.values() if row['source_quality']['status'] == 'eligible']
     result = []
     for row in sorted(selected, key=lambda value: value['source_id']):

@@ -45,7 +45,19 @@ def read_cohort(package):
 
 
 def record_images(row):
-    return row.get("images", ()) or ([row["input"]["image"]] if "input" in row else [])
+    found = []
+    images = row.get("images")
+    if isinstance(images, (list, tuple)):
+        found.extend(x.strip() for x in images if isinstance(x, str) and x.strip())
+    elif isinstance(images, str) and images.strip():
+        found.append(images.strip())
+    image = row.get("image")
+    if isinstance(image, str) and image.strip():
+        found.append(image.strip())
+    nested = row.get("input")
+    if isinstance(nested, dict) and isinstance(nested.get("image"), str) and nested["image"].strip():
+        found.append(nested["image"].strip())
+    return list(dict.fromkeys(found))
 
 
 def image_pin(package_manifest, name):
@@ -84,8 +96,10 @@ def index(data_root, run_root, *, excluding=None):
         return name
 
     def photograph(checksum, role):
-        if isinstance(checksum, str) and re.fullmatch(r"[0-9a-f]{64}", checksum):
-            images[checksum].add(role)
+        if isinstance(checksum, str):
+            normalized = checksum.strip().lower()
+            if re.fullmatch(r"[0-9a-f]{64}", normalized):
+                images[normalized].add(role)
 
     benchmarks = data_root / "benchmarks"
     for relative in ("graz-bone-reference-v1/identity_manifest.json", "graz-patient-positive-reserve-v1.identities.json"):

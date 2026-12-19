@@ -2,7 +2,7 @@
 from __future__ import annotations
 import copy
 import hashlib
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 import json
 import time
@@ -10,7 +10,9 @@ from pydantic import Field, model_validator
 from typing import Literal
 import yaml
 from .bone_diagnosis import (DiagnosisConfig, DiagnosisFetcher, ReusingFetcher, DurableInference,
-    split_targets, original_keys, partition_conflict, _checkpoint, _load_state, _extract_case)
+    split_targets, original_keys, partition_conflict, _all_document_groups, _preflight_document_groups,
+    _resume_document_evidence, _outcome_splits, _validate_retained_accepted, _apply_document_gate, _close_document_keys,
+    _record_bytes_overlap, _checkpoint, _load_state, _extract_case)
 from .case_diagnosis import (VERSION, SPLITS, source_payload, export_diagnosis, verify_diagnosis_export, sha, rows)
 from .diagnosis_sources import (preflight_pmc_document, assemble_single_case, inspect_single_case,
     predownload_screen, VERSION as SOURCE_VERSION, SECTION_VERSION)
@@ -20,6 +22,7 @@ from .models import TaskSpec, EvidenceRecord
 from .sources import _pmc_licensed_figures
 from .storage import read_json, write_json, digest, RunLock
 from .quality import exclude_benchmark_groups, inspect_image
+from .source_isolation import reserved_bytes
 from .codex_backend import CodexRunner
 from .ai import BudgetExceeded, ModelError
 from .network import DownloadLimit, FetchError
@@ -176,27 +179,126 @@ def _collect(preflight, task, settings, root, fetcher, issues):
     return assembled
 
 
-def prior_state(chain):
-    cases = copy.deepcopy(_load_state(chain[0] / "state.json")["accepted"])
-    pixels, documents = {}, {}
+def _parent_document_groups(chain):
+    groups = []
+    seen = set()
+
+    def add(keys):
+        group = tuple(sorted({k for k in keys if isinstance(k, str)}))
+        if group and group not in seen:
+            seen.add(group)
+            groups.append(list(group))
+
     for parent in reversed(chain):
-        outcomes = {o["pmcid"]: o for o in _load_state(parent / "state.json")["outcomes"]}
-        for path in (parent / "preflights").glob("*.json"):
+        parent_state = _load_state(parent / "state.json")
+        for group in parent_state.get("document_groups", []):
+            add(group)
+        for case in parent_state.get("accepted", []):
+            add(case.get("document_keys", []))
+        preflights_dir = parent / "preflights"
+        if preflights_dir.is_symlink():
+            raise ValueError(f"Symlinked preflights directory is not allowed: {preflights_dir}")
+        for path in sorted(preflights_dir.glob("*.json")):
+            if path.is_symlink():
+                raise ValueError(f"Symlinked preflight receipt is not allowed: {path}")
             preflight = read_json(path)
+            add([*original_keys(preflight), f"pmcid:{path.stem}"])
+    return groups
+
+
+def prior_state(chain):
+    head_state = _load_state(chain[0] / "state.json")
+    cases = copy.deepcopy(head_state["accepted"])
+    pixels, documents = {}, {}
+    blocked_pixels = set(head_state.get("blocked_pixels", []))
+    blocked_documents = set(head_state.get("blocked_documents", []))
+    doc_key_sets = []
+    doc_pixels = defaultdict(set)
+    pixel_docs = defaultdict(set)
+    for parent in reversed(chain):
+        parent_state = _load_state(parent / "state.json")
+        blocked_pixels.update(parent_state.get("blocked_pixels", []))
+        blocked_documents.update(parent_state.get("blocked_documents", []))
+        for group in parent_state.get("document_groups", []):
+            key_set = set(group)
+            if key_set:
+                doc_key_sets.append(key_set)
+        for case in parent_state.get("accepted", []):
+            case_keys = set(case.get("document_keys", []))
+            case_pmcid = case.get("record", {}).get("metadata", {}).get("pmcid")
+            if isinstance(case_pmcid, str):
+                case_keys.add(f"pmcid:{case_pmcid}")
+            if case_keys:
+                doc_key_sets.append(case_keys)
+        for key, meta in parent_state.get("seen_documents", {}).items():
+            if isinstance(key, str) and isinstance(meta, dict) and isinstance(meta.get("split"), str):
+                owner = {"pmcid": meta.get("pmcid"), "split": meta["split"]}
+                if isinstance(owner["pmcid"], str):
+                    doc_key_sets.append({key, f"pmcid:{owner['pmcid']}"})
+                if key in documents and documents[key]["split"] != owner["split"]:
+                    blocked_documents.add(key)
+                    continue
+                documents.setdefault(key, owner)
+        outcomes = _outcome_splits(parent_state["outcomes"])
+        preflights_dir = parent / "preflights"
+        if preflights_dir.is_symlink():
+            raise ValueError(f"Symlinked preflights directory is not allowed: {preflights_dir}")
+        for path in sorted(preflights_dir.glob("*.json")):
+            if path.is_symlink():
+                raise ValueError(f"Symlinked preflight receipt is not allowed: {path}")
+            preflight = read_json(path)
+            keys = original_keys(preflight)
+            doc_key_sets.append(set(keys) | {f"pmcid:{path.stem}"})
             if path.stem in outcomes:
-                for key in original_keys(preflight):
-                    owner = {"pmcid": path.stem, "split": outcomes[path.stem]["split"]}
+                owner = {"pmcid": path.stem, "split": outcomes[path.stem]}
+                for key in keys:
                     if key in documents and documents[key]["split"] != owner["split"]:
-                        raise ValueError("Parent original document cross-partition conflict")
-                    documents[key] = owner
-        for path in (parent / "collected").glob("*.json"):
+                        blocked_documents.add(key)
+                        continue
+                    documents.setdefault(key, owner)
+        for path in sorted((parent / "collected").glob("*.json")):
             for record in read_json(path).get("records", []):
                 for image in record["images"]:
                     key = inspect_image(image["path"], image["sha256"])["pixel_sha256"]
+                    doc_pixels[path.stem].add(key)
+                    pixel_docs[key].add(path.stem)
                     if key in pixels and pixels[key] != path.stem:
-                        raise ValueError("Parent collected pixel alias requires quarantine")
-                    pixels[key] = path.stem
-    return cases, pixels, documents
+                        blocked_pixels.add(key)
+                        continue
+                    pixels.setdefault(key, path.stem)
+    # Joint fixpoint closure across pixel-collision edges and document-key edges
+    # so legacy parents lacking blocklists quarantine all connected pixels and keys.
+    changed = True
+    while changed:
+        changed = False
+        for p in list(blocked_pixels):
+            for doc in pixel_docs.get(p, ()):
+                doc_key = f"pmcid:{doc}"
+                if doc_key not in blocked_documents:
+                    blocked_documents.add(doc_key)
+                    changed = True
+                extra_pixels = doc_pixels.get(doc, set()) - blocked_pixels
+                if extra_pixels:
+                    blocked_pixels |= extra_pixels
+                    changed = True
+        for key_set in doc_key_sets:
+            if key_set & blocked_documents:
+                extra_docs = key_set - blocked_documents
+                if extra_docs:
+                    blocked_documents |= extra_docs
+                    changed = True
+        for doc_key in list(blocked_documents):
+            if doc_key.startswith("pmcid:"):
+                doc = doc_key.split(":", 1)[1]
+                extra_pixels = doc_pixels.get(doc, set()) - blocked_pixels
+                if extra_pixels:
+                    blocked_pixels |= extra_pixels
+                    changed = True
+    # Fail closed only when a retained accepted case participates in a conflict or blocklist.
+    _validate_retained_accepted(
+        cases, pixels, documents, blocked_pixels, blocked_documents, document_groups=doc_key_sets
+    )
+    return cases, pixels, documents, sorted(blocked_pixels), sorted(blocked_documents)
 
 
 def load_config(path):
@@ -213,14 +315,17 @@ def expand_bone_diagnosis(config: ExpansionConfig, task: str, run_dir: Path, *, 
     selection = verify_trial_candidates(selection_path)
     benchmark_path = Path(config.benchmark_manifest).resolve()
     benchmark = read_json(benchmark_path)
+    protected = reserved_bytes(benchmark)
     chain = parent_chain(config.continue_from)
-    inherited, inherited_pixels, inherited_documents = prior_state(chain)
+    inherited, inherited_pixels, inherited_documents, inherited_blocked_pixels, inherited_blocked_documents = prior_state(chain)
+    inherited_document_groups = _parent_document_groups(chain)
     for parent in chain:
         if read_json(parent / "invocation.json")["selection_sha256"] != sha(selection_path):
             raise ValueError("Continuation must preserve the full frozen candidate manifest")
     implementation = {name: sha(Path(__file__).with_name(name)) for name in (
         "bone_diagnosis_expansion.py", "diagnosis_sources.py", "bone_diagnosis.py", "case_diagnosis.py", "clinical_trial_network.py", "codex_backend.py",
-        "sources.py", "case_evidence.py", "case_phase.py", "figure_gate.py", "quality.py")}
+        "sources.py", "case_evidence.py", "case_phase.py", "figure_gate.py", "quality.py",
+        "source_isolation.py")}
     execution_version = "case-diagnosis-research-1" if config.data_scope == "noncommercial-research" else EXECUTION_VERSION
     if config.ranking_policy == "task-first-1":
         execution_version = "case-diagnosis-research-2"
@@ -260,8 +365,56 @@ def expand_bone_diagnosis(config: ExpansionConfig, task: str, run_dir: Path, *, 
                 queue = continuation_queue(selection, config, chain)
                 write_json(run_dir / "candidate-queue.json", {"assignments": queue, "selection_sha256": sha(selection_path)})
                 _checkpoint(run_dir / "state.json", {"fingerprint": invocation["fingerprint"], "next": 0,
-                    "outcomes": [], "accepted": inherited, "seen_pixels": inherited_pixels, "seen_documents": inherited_documents, "blocked_pixels": [], "stop_reason": None})
+                    "outcomes": [], "accepted": inherited, "seen_pixels": inherited_pixels,
+                    "seen_documents": inherited_documents, "blocked_pixels": inherited_blocked_pixels,
+                    "blocked_documents": inherited_blocked_documents,
+                    "document_groups": inherited_document_groups, "stop_reason": None})
             state = _load_state(run_dir / "state.json")
+            state.setdefault("seen_pixels", {})
+            state.setdefault("blocked_pixels", [])
+            state.setdefault("seen_documents", {})
+            state.setdefault("blocked_documents", [])
+            state.setdefault("document_groups", [])
+            if resume:
+                merged_blocked_pixels = set(state["blocked_pixels"]) | set(inherited_blocked_pixels)
+                for key, value in inherited_pixels.items():
+                    if key in state["seen_pixels"] and state["seen_pixels"][key] != value:
+                        merged_blocked_pixels.add(key)
+                    state["seen_pixels"].setdefault(key, value)
+                merged_blocked_docs = set(state["blocked_documents"]) | set(inherited_blocked_documents)
+                for key, value in inherited_documents.items():
+                    if key in state["seen_documents"]:
+                        existing = state["seen_documents"][key]
+                        if (not isinstance(existing, dict) or not isinstance(value, dict)
+                                or not isinstance(existing.get("split"), str)
+                                or not isinstance(value.get("split"), str)
+                                or existing["split"] != value["split"]):
+                            merged_blocked_docs.add(key)
+                    else:
+                        state["seen_documents"][key] = value
+                for group in (*inherited_document_groups, *_preflight_document_groups(run_dir)):
+                    if group not in state["document_groups"]:
+                        state["document_groups"].append(group)
+                state["blocked_pixels"] = sorted(merged_blocked_pixels)
+                inherited_doc_links = [
+                    [k, f"pmcid:{meta['pmcid']}"]
+                    for k, meta in inherited_documents.items()
+                    if isinstance(meta, dict) and isinstance(meta.get("pmcid"), str)
+                ]
+                closure_groups = [*_all_document_groups(state), *inherited_doc_links]
+                merged_blocked_docs = _close_document_keys(merged_blocked_docs, closure_groups)
+                state["blocked_documents"] = sorted(merged_blocked_docs)
+                val_docs, val_blocked = _resume_document_evidence(
+                    run_dir, state["outcomes"], state["seen_documents"], merged_blocked_docs
+                )
+                _validate_retained_accepted(
+                    state["accepted"],
+                    state["seen_pixels"],
+                    val_docs,
+                    merged_blocked_pixels,
+                    val_blocked,
+                    document_groups=closure_groups,
+                )
             queue = read_json(run_dir / "candidate-queue.json")["assignments"]
             if queue != continuation_queue(selection, config, chain) or state["fingerprint"] != invocation["fingerprint"]:
                 raise ValueError("Diagnosis frozen queue changed")
@@ -297,21 +450,15 @@ def expand_bone_diagnosis(config: ExpansionConfig, task: str, run_dir: Path, *, 
                                 allowed_licenses=config.allowed_licenses, output_root=run_dir / "sources",
                                 version=config.source_contract)
                             write_json(run_dir / "preflights" / (pmcid + ".json"), preflight)
-                            if preflight["status"] != "preflight_passed":
-                                raise ValueError("preflight:" + ",".join(r["reason"] for r in preflight["reasons"]))
                             keys = original_keys(preflight)
-                            conflict = partition_conflict(keys, split, selection)
-                            known = [state["seen_documents"][k] for k in keys if k in state["seen_documents"] and state["seen_documents"][k]["pmcid"] != pmcid]
-                            if any(v["split"] != split for v in known):
-                                conflict = "known_collected_document_cross_partition"
-                            for key in keys:
-                                state["seen_documents"][key] = {"pmcid": pmcid, "split": split}
-                            connected = [c for c in state["accepted"] if set(c["document_keys"]) & set(keys)]
-                            if any(c["split"] != split for c in connected):
-                                state["accepted"] = [c for c in state["accepted"] if c not in connected]
-                                conflict = "discovered_original_doi_cross_split"
-                            if conflict or connected:
-                                raise ValueError(conflict or "duplicate_original_document_group")
+                            if preflight["status"] != "preflight_passed":
+                                try:
+                                    _apply_document_gate(state, pmcid, split, keys, selection)
+                                except ValueError as exc:
+                                    if str(exc) != "duplicate_original_document_group":
+                                        raise
+                                raise ValueError("preflight:" + ",".join(r["reason"] for r in preflight["reasons"]))
+                            _apply_document_gate(state, pmcid, split, keys, selection)
                             raw_path = Path(preflight["original_xml_path"])
                             raw = raw_path.read_bytes()
                             if sha(raw_path) != preflight["original_xml_sha256"]:
@@ -330,14 +477,21 @@ def expand_bone_diagnosis(config: ExpansionConfig, task: str, run_dir: Path, *, 
                             record = records[0]; record.split = split
                             record.metadata["diagnosis_task"] = task_spec.model_dump(mode="json")
                             kept, excluded = exclude_benchmark_groups([record], benchmark)
-                            if not kept:
+                            if not kept or _record_bytes_overlap(record, protected):
                                 raise ValueError("frozen_benchmark_identity_overlap")
                             pixel_keys = [inspect_image(i.path, i.sha256)["pixel_sha256"] for i in record.images]
                             if len(set(pixel_keys)) != len(pixel_keys):
                                 raise ValueError("duplicate_images_within_case")
                             collisions = {state["seen_pixels"][p] for p in pixel_keys if p in state["seen_pixels"] and state["seen_pixels"][p] != pmcid}
                             if collisions or set(pixel_keys) & set(state["blocked_pixels"]):
-                                state["blocked_pixels"] = sorted(set(state["blocked_pixels"]) | set(pixel_keys))
+                                extra_pixels = {p for p, owner in state["seen_pixels"].items() if owner in collisions}
+                                state["blocked_pixels"] = sorted(set(state["blocked_pixels"]) | set(pixel_keys) | extra_pixels)
+                                evicted = [c for c in state["accepted"] if c["record"]["metadata"]["pmcid"] in collisions]
+                                evicted_docs = {k for c in evicted for k in c["document_keys"]}
+                                state["blocked_documents"] = sorted(_close_document_keys(
+                                    set(state["blocked_documents"]) | set(keys) | evicted_docs,
+                                    _all_document_groups(state),
+                                ))
                                 state["accepted"] = [c for c in state["accepted"] if c["record"]["metadata"]["pmcid"] not in collisions]
                                 raise ValueError("duplicate_image_connected_case_quarantined")
                             state["seen_pixels"].update({p: pmcid for p in pixel_keys})

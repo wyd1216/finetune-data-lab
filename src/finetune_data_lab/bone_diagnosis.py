@@ -19,6 +19,7 @@ from .network import DownloadLimit, FetchError
 from .bone_trial_sources import verify_trial_candidates, preflight_pmc_document
 from .sources import _pmc_licensed_figures, canonical_document_keys
 from .quality import exclude_benchmark_groups, inspect_image
+from .source_isolation import reserved_bytes
 from .codex_backend import CodexRunner
 from .case_diagnosis import (VERSION, PROMPT_VERSION, SPLITS, EXTRACT_SYSTEM, REVIEW_SYSTEM,
     DiagnosisExtraction, DiagnosisReview, source_payload, validate_extraction, extraction_skeleton,
@@ -182,6 +183,206 @@ def partition_conflict(keys, partition, selection):
     return None
 
 
+def _close_document_keys(seeds, groups):
+    """Expand a document key set to its transitive connected component."""
+    component = set(seeds)
+    normalized = [set(group) for group in groups if group]
+    changed = True
+    while changed:
+        changed = False
+        for group in normalized:
+            if group & component and not group <= component:
+                component |= group
+                changed = True
+    return component
+
+
+def _all_document_groups(state):
+    """Collect document key groups from document_groups, accepted cases, and seen_documents."""
+    seen_docs = state.get("seen_documents", {})
+    return [
+        *state.get("document_groups", []),
+        *(c["document_keys"] for c in state["accepted"]),
+        *([k, f"pmcid:{meta['pmcid']}"] for k, meta in seen_docs.items()
+          if isinstance(meta, dict) and isinstance(meta.get("pmcid"), str)),
+    ]
+
+
+def _preflight_document_groups(run_dir):
+    """Recover document key groups from persisted preflight receipts on legacy resume."""
+    preflights_dir = Path(run_dir) / "preflights"
+    if preflights_dir.is_symlink():
+        raise ValueError(f"Symlinked preflights directory is not allowed: {preflights_dir}")
+    if not preflights_dir.is_dir():
+        return []
+    groups = []
+    for path in sorted(preflights_dir.glob("*.json")):
+        if path.is_symlink():
+            raise ValueError(f"Symlinked preflight receipt is not allowed: {path}")
+        preflight = read_json(path)
+        group = sorted({*original_keys(preflight), f"pmcid:{path.stem}"})
+        if group:
+            groups.append(group)
+    return groups
+
+
+def _outcome_splits(outcomes):
+    """Map pmcid to split from outcomes, rejecting conflicting partitions."""
+    splits = {}
+    for outcome in outcomes:
+        if not (isinstance(outcome, dict) and isinstance(outcome.get("pmcid"), str)
+                and isinstance(outcome.get("split"), str)):
+            continue
+        pmcid, split = outcome["pmcid"], outcome["split"]
+        if pmcid in splits and splits[pmcid] != split:
+            raise ValueError("Conflicting outcome partitions")
+        splits[pmcid] = split
+    return splits
+
+
+def _resume_document_evidence(run_dir, outcomes, base_documents, base_blocked):
+    """Build read-only validation documents and blocklist from outcomes and preflight receipts."""
+    docs = dict(base_documents)
+    blocked = set(base_blocked)
+    outcome_splits = _outcome_splits(outcomes)
+    preflights_dir = Path(run_dir) / "preflights"
+    if preflights_dir.is_symlink():
+        raise ValueError(f"Symlinked preflights directory is not allowed: {preflights_dir}")
+    if preflights_dir.is_dir():
+        for path in sorted(preflights_dir.glob("*.json")):
+            if path.is_symlink():
+                raise ValueError(f"Symlinked preflight receipt is not allowed: {path}")
+            if path.stem in outcome_splits:
+                owner = {"pmcid": path.stem, "split": outcome_splits[path.stem]}
+                for key in original_keys(read_json(path)):
+                    if key in docs and docs[key]["split"] != owner["split"]:
+                        blocked.add(key)
+                        continue
+                    docs.setdefault(key, owner)
+    return docs, blocked
+
+
+def _validate_retained_accepted(cases, pixels, documents, blocked_pixels, blocked_documents, *,
+                                document_groups=None, pixel_owner="pmcid"):
+    """Fail closed when any retained accepted case conflicts with closed document/pixel ledgers or blocklists."""
+    blocked_docs = set(blocked_documents)
+    blocked_pix = set(blocked_pixels)
+    all_groups = [
+        *(document_groups or []),
+        *(
+            [*case.get("document_keys", []), f"pmcid:{case_pmcid}"]
+            if isinstance(case_pmcid, str)
+            else case.get("document_keys", [])
+            for case in cases
+            for case_pmcid in (case["record"]["metadata"].get("pmcid"),)
+        ),
+        *([k, f"pmcid:{meta['pmcid']}"] for k, meta in documents.items()
+          if isinstance(meta, dict) and isinstance(meta.get("pmcid"), str)),
+    ]
+    accepted_pixels = {}
+    accepted_docs = {}
+    for case in cases:
+        case_pmcid = case["record"]["metadata"].get("pmcid")
+        case_split = case["split"]
+        case_keys = set(case["document_keys"])
+        seeds = case_keys | ({f"pmcid:{case_pmcid}"} if isinstance(case_pmcid, str) else set())
+        component = _close_document_keys(seeds, all_groups)
+        if component & blocked_docs:
+            raise ValueError("Parent original document cross-partition conflict")
+        for key in component:
+            if key in accepted_docs and accepted_docs[key] != case_split:
+                raise ValueError("Parent original document cross-partition conflict")
+            accepted_docs[key] = case_split
+            if key in documents and documents[key]["split"] != case_split:
+                raise ValueError("Parent original document cross-partition conflict")
+        owner = case["case_id"] if pixel_owner == "case_id" else case_pmcid
+        for image in case["record"]["images"]:
+            key = inspect_image(image["path"], image["sha256"])["pixel_sha256"]
+            if key in blocked_pix:
+                raise ValueError("Parent collected pixel alias requires quarantine")
+            if accepted_pixels.setdefault(key, owner) != owner:
+                raise ValueError("Parent collected pixel alias requires quarantine")
+            if key in pixels and pixels[key] != owner:
+                raise ValueError("Parent collected pixel alias requires quarantine")
+
+
+def _apply_document_gate(state, pmcid, split, keys, selection):
+    """Enforce append-only seen_documents, document_groups closure, and monotonic blocked_documents."""
+    seen_docs = state.setdefault("seen_documents", {})
+    blocked_docs = set(state.setdefault("blocked_documents", []))
+    doc_groups = state.setdefault("document_groups", [])
+    group = sorted(set(keys))
+    if group and group not in doc_groups:
+        doc_groups.append(group)
+    # Include accepted cases and seen_docs owner links so legacy checkpoints
+    # missing document_groups still close transitive edges across known records.
+    all_groups = _all_document_groups(state)
+    key_set = set(group)
+    component = _close_document_keys(key_set, all_groups)
+    conflict = partition_conflict(sorted(component), split, selection)
+    known = [seen_docs[k] for k in component if k in seen_docs
+             and (seen_docs[k]["pmcid"] != pmcid or seen_docs[k]["split"] != split)]
+    if component & blocked_docs:
+        conflict = conflict or "blocked_document_cross_partition"
+    if any(v["split"] != split for v in known):
+        conflict = conflict or "known_collected_document_cross_partition"
+    connected = [c for c in state["accepted"] if set(c["document_keys"]) & component]
+    if any(c["split"] != split for c in connected):
+        conflict = "discovered_original_doi_cross_split"
+    if conflict is not None:
+        evicted = list(connected)
+        remaining = [c for c in state["accepted"] if not (set(c["document_keys"]) & component)]
+        tainted = set(component)
+        changed = True
+        while changed:
+            changed = False
+            next_remaining = []
+            for case in remaining:
+                case_keys = set(case["document_keys"])
+                if case_keys & (tainted | blocked_docs):
+                    tainted |= case_keys
+                    evicted.append(case)
+                    changed = True
+                else:
+                    next_remaining.append(case)
+            remaining = next_remaining
+        if tainted != component:
+            tainted = _close_document_keys(tainted, all_groups)
+        state["accepted"] = remaining
+        state["blocked_documents"] = sorted(blocked_docs | tainted)
+        if evicted and "seen_pixels" in state:
+            evicted_owners = {c.get("case_id") for c in evicted} | {
+                c.get("record", {}).get("metadata", {}).get("pmcid") for c in evicted
+            }
+            evicted_owners.discard(None)
+            tainted_pixels = {p for p, owner in state["seen_pixels"].items() if owner in evicted_owners}
+            if tainted_pixels:
+                state["blocked_pixels"] = sorted(set(state.get("blocked_pixels", [])) | tainted_pixels)
+        for key in keys:
+            seen_docs.setdefault(key, {"pmcid": pmcid, "split": split})
+        raise ValueError(conflict)
+    if connected:
+        for key in keys:
+            seen_docs.setdefault(key, {"pmcid": pmcid, "split": split})
+        raise ValueError("duplicate_original_document_group")
+    for key in keys:
+        seen_docs.setdefault(key, {"pmcid": pmcid, "split": split})
+
+
+def _record_bytes_overlap(record, protected):
+    protected_lower = {h.strip().lower() for h in protected if isinstance(h, str) and h.strip()}
+    hashes = {image.sha256.strip().lower() for image in record.images
+              if isinstance(image.sha256, str) and image.sha256.strip()}
+    provenance = record.metadata.get("image_provenance")
+    if isinstance(provenance, (list, tuple)):
+        for item in provenance:
+            if isinstance(item, dict) and isinstance(item.get("original_sha256"), str):
+                val = item["original_sha256"].strip().lower()
+                if val:
+                    hashes.add(val)
+    return bool(hashes & protected_lower)
+
+
 def _checkpoint(path, value):
     value["state_sha256"] = digest({k: v for k, v in value.items() if k != "state_sha256"})
     write_json(path, value)
@@ -242,9 +443,11 @@ def run_bone_diagnosis(config: DiagnosisConfig, task: str, run_dir: Path, *, res
     selection = verify_trial_candidates(selection_path)
     benchmark_path = Path(config.benchmark_manifest).resolve()
     benchmark = read_json(benchmark_path)
+    protected = reserved_bytes(benchmark)
     implementation = {name: sha(Path(__file__).with_name(name)) for name in (
         "bone_diagnosis.py", "case_diagnosis.py", "clinical_trial_network.py", "codex_backend.py",
-        "sources.py", "case_evidence.py", "case_phase.py", "figure_gate.py", "quality.py")}
+        "sources.py", "case_evidence.py", "case_phase.py", "figure_gate.py", "quality.py",
+        "source_isolation.py")}
     invocation = {"version": VERSION, "config": config.model_dump(mode="json"), "task": task,
                   "selection_sha256": sha(selection_path), "benchmark_sha256": sha(benchmark_path),
                   "implementation": implementation, "targets": split_targets(config.target_cases)}
@@ -271,8 +474,30 @@ def run_bone_diagnosis(config: DiagnosisConfig, task: str, run_dir: Path, *, res
                 queue = freeze_queue(selection, config.max_documents, parents)
                 write_json(run_dir / "candidate-queue.json", {"assignments": queue, "selection_sha256": sha(selection_path)})
                 _checkpoint(run_dir / "state.json", {"fingerprint": invocation["fingerprint"], "next": 0,
-                    "outcomes": [], "accepted": [], "seen_pixels": {}, "blocked_pixels": [], "stop_reason": None})
+                    "outcomes": [], "accepted": [], "seen_pixels": {}, "blocked_pixels": [],
+                    "seen_documents": {}, "blocked_documents": [], "document_groups": [], "stop_reason": None})
             state = _load_state(run_dir / "state.json")
+            state.setdefault("seen_pixels", {})
+            state.setdefault("blocked_pixels", [])
+            state.setdefault("seen_documents", {})
+            state.setdefault("blocked_documents", [])
+            state.setdefault("document_groups", [])
+            if resume:
+                for group in _preflight_document_groups(run_dir):
+                    if group not in state["document_groups"]:
+                        state["document_groups"].append(group)
+                val_docs, val_blocked = _resume_document_evidence(
+                    run_dir, state["outcomes"], state["seen_documents"], state["blocked_documents"]
+                )
+                _validate_retained_accepted(
+                    state["accepted"],
+                    state["seen_pixels"],
+                    val_docs,
+                    state["blocked_pixels"],
+                    val_blocked,
+                    document_groups=state["document_groups"],
+                    pixel_owner="case_id",
+                )
             queue = read_json(run_dir / "candidate-queue.json")["assignments"]
             if queue != freeze_queue(selection, config.max_documents, parents) or state["fingerprint"] != invocation["fingerprint"]:
                 raise ValueError("Diagnosis frozen queue changed")
@@ -307,16 +532,15 @@ def run_bone_diagnosis(config: DiagnosisConfig, task: str, run_dir: Path, *, res
                             preflight = preflight_pmc_document(pmcid, fetcher,
                                 allowed_licenses=config.allowed_licenses, output_root=run_dir / "sources")
                             write_json(run_dir / "preflights" / (pmcid + ".json"), preflight)
-                            if preflight["status"] != "preflight_passed":
-                                raise ValueError("preflight:" + ",".join(r["reason"] for r in preflight["reasons"]))
                             keys = original_keys(preflight)
-                            conflict = partition_conflict(keys, split, selection)
-                            connected = [c for c in state["accepted"] if set(c["document_keys"]) & set(keys)]
-                            if any(c["split"] != split for c in connected):
-                                state["accepted"] = [c for c in state["accepted"] if c not in connected]
-                                conflict = "discovered_original_doi_cross_split"
-                            if conflict or connected:
-                                raise ValueError(conflict or "duplicate_original_document_group")
+                            if preflight["status"] != "preflight_passed":
+                                try:
+                                    _apply_document_gate(state, pmcid, split, keys, selection)
+                                except ValueError as exc:
+                                    if str(exc) != "duplicate_original_document_group":
+                                        raise
+                                raise ValueError("preflight:" + ",".join(r["reason"] for r in preflight["reasons"]))
+                            _apply_document_gate(state, pmcid, split, keys, selection)
                             issues = []
                             records = _pmc_licensed_figures(pmcid, preflight["prefix"], preflight["metadata"],
                                 task_spec, settings, run_dir / "sources", fetcher, issues)
@@ -326,14 +550,21 @@ def run_bone_diagnosis(config: DiagnosisConfig, task: str, run_dir: Path, *, res
                                 raise ValueError("no_supported_single_case:" + ",".join(i["reason"] for i in issues))
                             record = records[0]; record.split = split
                             kept, excluded = exclude_benchmark_groups([record], benchmark)
-                            if not kept:
+                            if not kept or _record_bytes_overlap(record, protected):
                                 raise ValueError("frozen_benchmark_identity_overlap")
                             pixel_keys = [inspect_image(i.path, i.sha256)["pixel_sha256"] for i in record.images]
                             if len(set(pixel_keys)) != len(pixel_keys):
                                 raise ValueError("duplicate_images_within_case")
                             collisions = {state["seen_pixels"][p] for p in pixel_keys if p in state["seen_pixels"]}
                             if collisions or set(pixel_keys) & set(state["blocked_pixels"]):
-                                state["blocked_pixels"] = sorted(set(state["blocked_pixels"]) | set(pixel_keys))
+                                extra_pixels = {p for p, owner in state["seen_pixels"].items() if owner in collisions}
+                                state["blocked_pixels"] = sorted(set(state["blocked_pixels"]) | set(pixel_keys) | extra_pixels)
+                                evicted = [c for c in state["accepted"] if c["case_id"] in collisions]
+                                evicted_docs = {k for c in evicted for k in c["document_keys"]}
+                                state["blocked_documents"] = sorted(_close_document_keys(
+                                    set(state["blocked_documents"]) | set(keys) | evicted_docs,
+                                    _all_document_groups(state),
+                                ))
                                 state["accepted"] = [c for c in state["accepted"] if c["case_id"] not in collisions]
                                 raise ValueError("duplicate_image_connected_case_quarantined")
                             raw_path = Path(preflight["original_xml_path"])

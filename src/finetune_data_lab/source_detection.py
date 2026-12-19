@@ -203,14 +203,18 @@ def select_negative_source_ids(quality_rows: list[dict], target: int, seed: int)
         raise ValueError("Negative selection requires unique original source rows")
     groups = defaultdict(list)
     for row in quality_rows:
-        pixel = ((row.get("image") or {}).get("integrity") or {}).get("pixel_sha256")
-        if pixel:
+        image = row.get("image") if isinstance(row, dict) else None
+        integrity = image.get("integrity") if isinstance(image, dict) else None
+        pixel = integrity.get("pixel_sha256") if isinstance(integrity, dict) else None
+        if isinstance(pixel, str) and pixel:
             groups[pixel].append(row["source_id"])
     candidates = []
     for row in quality_rows:
         labels, quality = row.get("original_labels", {}), row.get("source_quality", {})
-        image = row.get("image") or {}
-        info = image.get("integrity") or {}
+        image = row.get("image") if isinstance(row, dict) else None
+        info = image.get("integrity") if isinstance(image, dict) else None
+        if not isinstance(image, dict) or not isinstance(info, dict):
+            continue
         if (row.get("source_class") == "normal" and all(labels.get(f) == "0" for f in PRESENCE_FIELDS)
                 and row.get("region_annotation") is None and quality.get("status") == "eligible"
                 and quality.get("duplicate_source_ids") == [] and image.get("valid") is True

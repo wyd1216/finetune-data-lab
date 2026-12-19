@@ -320,17 +320,27 @@ def _derive(acquisition_root, candidates_path, official_split_path, benchmark_ma
             if sid not in set(official["train"]) or candidate.get("official_split") != "train" or pair.get("official_split") != "train": d["reasons"].append("not_official_training_lesion")
             if prefix in duplicate_prefixes: d["reasons"].append("duplicate_frozen_prefix")
             if pair["status"] != ACQUIRED: d["reasons"].append("source_pair_unavailable:"+str(pair.get("reason")))
-            if d["reasons"]:
-                # An acquired CT with an unavailable mask still participates in
-                # conservative duplicate-volume rejection of the whole batch.
-                if pair["status"]!=ACQUIRED and pair.get("ct_path") and len(d["reasons"])==1:
+        except (ValueError, KeyError, TypeError, OSError, zlib.error, zipfile.BadZipFile, struct.error) as exc:
+            d["reasons"].append("source_pair_validation:"+str(exc))
+        if d["reasons"]:
+            # Any quarantined candidate with a downloaded CT participates in
+            # conservative duplicate-volume rejection of the whole batch.
+            # Tampered, wrong-size, wrong-SHA, wrong-CRC, or unreadable CT bytes
+            # must fail closed instead of silently skipping native_voxel_sha256.
+            if pair.get("ct_path"):
+                try:
                     raw_path=trial._file(root,pair["ct_path"]);cc=candidate["ct_central_metadata"]
                     _require(raw_path.stat().st_size==cc["uncompressed_bytes"]<=trial.MAX_BYTES,"Partial CT bound/size differs")
                     raw=raw_path.read_bytes()
                     _require(trial._sha(raw)==pair["ct_sha256"] and len(raw)==cc["uncompressed_bytes"]
                              and f"{zlib.crc32(raw)&0xffffffff:08x}"==cc["crc32"],"Partial source CT bytes differ")
                     partial_ct,_=trial._load_nifti(raw_path);d["native_voxel_sha256"]=_voxel_hash(partial_ct)
-                continue
+                except (BatchError, ValueError):
+                    raise
+                except (KeyError, TypeError, OSError, zlib.error, zipfile.BadZipFile, struct.error) as exc:
+                    raise BatchError("Partial source CT integrity validation failed: " + str(exc)) from exc
+            continue
+        try:
             item = _pair(root, candidate, pair, ledger, adapter_ledger, d)
             if pair["ct_sha256"] == DEVELOPMENT_PINS["ct-original.nii.gz"] or d["native_voxel_sha256"] == dev_voxel:
                 d["reasons"].append("development_CT_byte_or_native_voxel_alias")
