@@ -236,9 +236,8 @@ def _rederive(root: Path, metadata: dict) -> tuple[list[dict], list[dict], dict]
     if request.get("benchmark_manifest_sha256") != (digest(benchmark) if benchmark is not None else None):
         raise ValueError("Detection benchmark fingerprint differs")
     if benchmark is not None:
-        exclude_benchmark_groups([], benchmark)
-        known_bytes = {image["sha256"] for image in benchmark["images"]}
-        known_bytes.update(image["sha256"] for image in benchmark.get("raw_images", []))
+        from .source_isolation import reserved_bytes
+        known_bytes = reserved_bytes(benchmark)
         known_pixels = {image["pixel_sha256"] for image in benchmark["images"]}
         if any((row.get("image") or {}).get("integrity", {}).get("sha256") in known_bytes
                 or (row.get("image") or {}).get("integrity", {}).get("pixel_sha256") in known_pixels for row in originals):

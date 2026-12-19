@@ -106,7 +106,7 @@ def _pure_mention(mention, value):
 def _pure_statement(text, entity, value, kind, status):
     if _OUTSIDE.search(text) or _OTHER.search(text):
         return False
-    if re.search(r"\b(?:but|and|whereas|however)\s+(?:it|the\s+(?:target|lesion|tumou?r|neoplasm))\s+(?:was|were|is|are|remained)\s+(?:(?:explicitly|definitely)\s+)?(?:ruled out|excluded|not confirmed|suspected|possible|uncertain)\b", text, re.I):
+    if re.search(r"\b(?:but|and|whereas|however)\s+(?:it|the\s+(?:target|lesion|tumou?r|neoplasm))\s+(?:(?:was|were|is|are|remained)\s+(?:(?:explicitly|definitely)\s+)?(?:ruled out|excluded|not confirmed|suspected|suggestive|possible|uncertain|unconfirmed|undetermined|favou?red|probable|probably|likely|presumed|equivocal|indeterminate)|cannot be (?:excluded|ruled out))\b", text, re.I):
         return False
     # Pure entity negation is never a grade-negation exemption. Restrict the
     # context to the clause adjoining the literal parent, retaining uncertainty.
@@ -121,7 +121,7 @@ def _pure_statement(text, entity, value, kind, status):
         # In 'the grade of ENTITY was uncertain' the grammatical subject is
         # the property. In 'ENTITY was suspected, and its grade ...' it is the
         # entity: a later grade clause cannot erase that qualification.
-        if match.start() not in property_positions and re.search(r"\b(?:ruled out|excluded|not (?:confirmed|present|identified|diagnosed|supported|found|detected)|suspected|suggestive|possible|uncertain|unconfirmed|undetermined|may be|might be|could be)\b", clause, re.I):
+        if match.start() not in property_positions and re.search(r"\b(?:ruled out|excluded|not (?:confirmed|present|identified|diagnosed|supported|found|detected)|suspected|suggestive|possible|uncertain|unconfirmed|undetermined|favou?red|probable|probably|likely|presumed|equivocal|indeterminate|cannot be (?:excluded|ruled out)|may be|might be|could be)\b", clause, re.I):
             return False
     if kind in {"primary_origin", "histologic_subtype"} and status == "negated":
         return False
@@ -148,7 +148,7 @@ def _pure_statement(text, entity, value, kind, status):
     # negative diagnostic conclusion about that entity.
     if re.search(entity_re + r"\s*,\s*" + value_re + r"\s*(?:,|[.!?]|$)", text, re.I):
         before = re.split(r"[.!?;]", text[:re.search(entity_re,text,re.I).start()])[-1]
-        return not re.search(r"\b(?:insufficient|not|no|excluded|suspected|suggestive|possible|favou?red)\b", before, re.I)
+        return not re.search(r"\b(?:insufficient|not|no|excluded|suspected|suggestive|possible|favou?red|probable|probably|likely|presumed|equivocal|indeterminate|unconfirmed|undetermined|cannot be (?:excluded|ruled out))\b", before, re.I)
     return False
 
 

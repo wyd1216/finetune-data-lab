@@ -456,7 +456,7 @@ Use is limited to local noncommercial research. The package retains attribution 
     print(summary, flush=True)
 
 
-def verify(publish, datasets, metadata):
+def verify(publish, datasets, metadata, *, run_root=None):
     manifest = read_json(publish / "manifest.json")
     validation = read_json(publish.with_suffix(".validation.json"))
     require(manifest["version"] == VERSION and sha(publish / "manifest.json") == validation["manifest_sha256"],
@@ -468,6 +468,13 @@ def verify(publish, datasets, metadata):
     known, deny, denied_hashes, held_studies, parents = source_pool(datasets / "bone_tumor/candidates", holdout)
     require(parents == manifest["parents"] and sha(holdout / "manifest.json") == manifest["frozen_holdout_sha256"],
             "Parent or holdout pin changed")
+    runs = Path(__file__).resolve().parents[1] / "runs" if run_root is None else Path(run_root)
+    history = index(datasets, runs, excluding=publish)
+    deny.update(key.split(":", 1)[1] for key in history["usage"]
+                if key.startswith("CancerVerse:") and not permitted(key, "train", history))
+    denied_hashes.update(excluded_images(history, "train"))
+    held_studies.update(key.split(":", 1)[1] for key, usages in history["exam_uses"].items()
+                        if key.startswith("CancerVerse:") and not eligible_role(usages, "train"))
     controls, _ = negative_candidates(metadata, known, deny, held_studies)
     sources = {row["study_id"]: row for row in [r for _, _, r in known] + controls}
     reports = read_lines(publish / "train.jsonl")
@@ -475,6 +482,7 @@ def verify(publish, datasets, metadata):
     for row, label, clinical in zip(reports, read_lines(publish / "labels.jsonl"),
                                     read_lines(publish / "clinical_evidence.jsonl"), strict=True):
         exam = row["exam_id"]
+        require(exam in sources, f"CT exam {exam} missing from replayed candidate pool (history index may have drifted)")
         source = sources[exam]
         require(label["exam_id"] == clinical["exam_id"] == exam and exam not in held_studies
                 and source["source_patient_group"] not in deny and row["patient_id"] == "CancerVerse:" + source["source_patient_group"],

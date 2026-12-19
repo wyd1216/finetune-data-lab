@@ -45,7 +45,16 @@ def read_cohort(package):
 
 
 def record_images(row):
-    return row.get("images", ()) or ([row["input"]["image"]] if "input" in row else [])
+    images = row.get("images")
+    if images:
+        return images
+    image = row.get("image")
+    if isinstance(image, str) and image:
+        return [image]
+    nested = row.get("input")
+    if isinstance(nested, dict) and isinstance(nested.get("image"), str) and nested["image"]:
+        return [nested["image"]]
+    return []
 
 
 def image_pin(package_manifest, name):

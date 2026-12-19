@@ -1,0 +1,922 @@
+"""Synthetic regression tests for PR-D1 leakage-isolation and verifier fixes.
+
+All fixtures are strictly synthetic; zero real patient data, images, or secrets.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+import pytest
+
+from finetune_data_lab import (
+    bone_diagnosis as diag,
+    bone_diagnosis_expansion as exp,
+    case_cohort as cohort,
+    curated_source,
+    detection_export,
+    export,
+    localization,
+    localization_export,
+    package_audit,
+    quality,
+    rrg_history,
+    source_recipes,
+    spine_trial_framework as stf,
+    uls_voi_batch as uls_batch,
+    uls_voi_trial as uls_trial,
+)
+from finetune_data_lab.case_diagnosis import (
+    DiagnosisExtraction, DiagnosisReview, export_diagnosis, rows as diag_rows, sha, verify_diagnosis_export,
+)
+from finetune_data_lab.case_evidence import SINGLE_MODALITY_CASE_LINKAGE_VERSION, assemble_single_case
+from finetune_data_lab.diagnosis_sources import assemble_single_case as diag_assemble
+from finetune_data_lab.models import EvidenceRecord, ImageRef
+from finetune_data_lab.rrg import jsonl
+from finetune_data_lab.storage import digest, read_json, write_json
+
+from test_case_diagnosis import FakeRunner
+from test_case_evidence import XML_URL, records as case_records, xml as case_xml
+from test_case_source_integration import publish_case, rehash as rehash_case
+import test_btxrd_corpus as btxrd_prepared
+import test_btxrd_curation as btxrd_curated
+from test_entity_cohort_adversarial import entity_value, receipt as cohort_receipt
+from test_package_audit import qa_package
+from test_spine_trial_framework import fixture as spine_fixture
+from test_uls_voi_batch import make as make_uls_batch, rows as uls_rows
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _bytes_sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _make_gray16_png(value: int, *, size=(8, 8), compress_level=6, chunk: tuple[bytes, bytes] | None = None,
+                     gamma=None, icc_profile=None, transparency=None) -> bytes:
+    buf = io.BytesIO()
+    arr = np.full(size, value, dtype=np.uint16)
+    kwargs = {"compress_level": compress_level}
+    if gamma is not None:
+        kwargs["gamma"] = gamma
+    if icc_profile is not None:
+        kwargs["icc_profile"] = icc_profile
+    if transparency is not None:
+        kwargs["transparency"] = transparency
+    Image.fromarray(arr).save(buf, format="PNG", **kwargs)
+    raw = buf.getvalue()
+    if chunk is not None:
+        ctype, cdata = chunk
+        length = struct.pack(">I", len(cdata))
+        crc = struct.pack(">I", zlib.crc32(ctype + cdata) & 0xFFFFFFFF)
+        # Insert right after IHDR chunk (8-byte sig + 4-byte len + 4-byte type + 13-byte data + 4-byte crc = 33).
+        raw = raw[:33] + length + ctype + cdata + crc + raw[33:]
+    return raw
+
+
+def _make_16bit_png_bytes(mode: str, color_type: int) -> bytes:
+    """Create a valid 16-bit PNG for RGB (ct=2), LA (ct=4), or RGBA (ct=6)."""
+    width, height = 4, 4
+    channels = {2: 3, 4: 2, 6: 4}[color_type]
+    scanlines = bytearray()
+    for y in range(height):
+        scanlines.append(0)  # filter type 0
+        for x in range(width):
+            for c in range(channels):
+                scanlines.extend(struct.pack(">H", (1000 + y * 200 + x * 50 + c * 300) % 65535))
+    def png_chunk(ctype: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(
+            ">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+    ihdr = struct.pack(">IIBBBBB", width, height, 16, color_type, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", ihdr)
+            + png_chunk(b"IDAT", zlib.compress(bytes(scanlines)))
+            + png_chunk(b"IEND", b""))
+
+
+def _build_diag_case(tmp_path: Path, pmcid: str, split: str, *, doi: str | None = None,
+                     extra_dois: list[str] | None = None, colors=((100, 20, 30), (200, 20, 30)),
+                     use_diag_source: bool = False):
+    raw = case_xml().replace(b"PMC123", pmcid.encode()).replace(
+        b"Biopsy reported a source diagnosis. This is reference evidence only.",
+        b"Histopathology of the bone lesion confirmed osteoblastoma.",
+    )
+    meta_dois = []
+    if doi:
+        meta_dois.append(doi)
+    if extra_dois:
+        meta_dois.extend(extra_dois)
+    xml_path = tmp_path / f"{pmcid}.xml"
+    xml_path.write_bytes(raw)
+    source = case_records(raw)
+    for i, rec in enumerate(source):
+        rec.id = "pmc-" + _bytes_sha(rec.source_id.replace("PMC123", pmcid).encode())[:24]
+        rec.source_id = rec.source_id.replace("PMC123", pmcid)
+        rec.group_id = f"pmc:{pmcid}"
+        rec.metadata = {k: (v.replace("PMC123", pmcid) if isinstance(v, str) else v) for k, v in rec.metadata.items()}
+        rec.metadata["global_document_keys"] = [f"pmcid:{pmcid}"]
+        rec.metadata["image_urls"] = [u.replace("PMC123", pmcid) for u in rec.metadata["image_urls"]]
+        img = tmp_path / f"{pmcid}-{i}.png"
+        Image.new("RGB", (64, 64), colors[i]).save(img)
+        rec.images = [ImageRef(path=str(img), sha256=sha(img))]
+    if use_diag_source:
+        assembled, issues = diag_assemble(raw, source, xml_url=XML_URL.replace("PMC123", pmcid))
+    else:
+        assembled, issues = assemble_single_case(raw, source, xml_url=XML_URL.replace("PMC123", pmcid),
+                                                 version=SINGLE_MODALITY_CASE_LINKAGE_VERSION)
+    assert not issues, issues
+    record = assembled[0]
+    record.split = split
+    paragraphs = (record.metadata.get("diagnosis_linkage") or record.metadata["case_linkage"])["reference_only_paragraphs"]
+    q = lambda idx: {"locator": paragraphs[idx]["locator"], "quote": paragraphs[idx]["text"]}
+    response = DiagnosisExtraction(
+        eligible=True, reason="Synthetic test", source_diagnosis="osteoblastoma", diagnosis_zh="骨母细胞瘤",
+        reference_type="pathology_confirmed", diagnosis_evidence=[q(2)], confirmation_evidence=[q(2)],
+        bone_relation_evidence=[q(2)],
+        selected_images=[{"image_index": i, "same_lesion_evidence": q(1)} for i in range(2)],
+        context=[{"kind": "age", "text_zh": "21岁", "evidence": q(0), "timing": "presentation"}],
+        source_conflict=False,
+    )
+    review = DiagnosisReview(**{key: [] if key == "reasons" else True for key in DiagnosisReview.model_fields})
+    preflight = {
+        "status": "preflight_passed", "pmcid": pmcid, "prefix": f"{pmcid}.1/",
+        "metadata": {"doi": doi} if doi else {},
+        "original_attribution": {"dois": [{"text": d} for d in meta_dois]},
+        "original_xml_path": str(xml_path), "original_xml_sha256": sha(xml_path),
+    }
+    assignment = {
+        "pmcid": pmcid, "partition": split, "exclusion_reasons": [],
+        "document_keys": [f"pmcid:{pmcid}"], "group_key": f"group-{pmcid}",
+        "index_hint_priority": [True],
+    }
+    return {"pmcid": pmcid, "split": split, "record": record, "raw": raw, "xml_path": xml_path,
+            "response": response, "review": review, "preflight": preflight, "assignment": assignment}
+
+
+# ---------------------------------------------------------------------------
+# #1 & #13: bone_diagnosis.py & bone_diagnosis_expansion.py DOI / pixel ledger
+# ---------------------------------------------------------------------------
+
+def test_issue1_single_run_blocks_third_article_after_cross_split_eviction(tmp_path, monkeypatch):
+    for order in (("train", "test", "test"), ("test", "train", "train")):
+        sub = tmp_path / ("-".join(order))
+        sub.mkdir()
+        s0, s1, s2 = order
+        c1 = _build_diag_case(sub, "PMC401", s0, doi="10.1234/leaka", extra_dois=["10.1234/extra"],
+                              colors=((10, 20, 30), (11, 20, 30)))
+        c2 = _build_diag_case(sub, "PMC402", s1, doi="10.1234/leaka", colors=((20, 30, 40), (21, 30, 40)))
+        c3 = _build_diag_case(sub, "PMC403", s1, doi="10.1234/leaka", colors=((30, 40, 50), (31, 40, 50)))
+        c4 = _build_diag_case(sub, "PMC404", s0, doi="10.1234/extra", colors=((40, 50, 60), (41, 50, 60)))
+        cases = {c["pmcid"]: c for c in (c1, c2, c3, c4)}
+        selection = {"assignments": [c["assignment"] for c in (c1, c2, c3, c4)]}
+        sel_path = sub / "selection.json"; write_json(sel_path, selection)
+        bench_path = sub / "bench.json"; write_json(bench_path, {"images": [{"sha256": "0" * 64, "pixel_sha256": "0" * 64}]})
+        monkeypatch.setattr(diag, "verify_trial_candidates", lambda p, s=selection: s)
+        monkeypatch.setattr(diag, "freeze_queue", lambda *a, q=[c["assignment"] for c in (c1, c2, c3, c4)]: q)
+        monkeypatch.setattr(diag, "preflight_pmc_document", lambda pmcid, *a, cs=cases, **k: cs[pmcid]["preflight"])
+        monkeypatch.setattr(diag, "_pmc_licensed_figures", lambda pmcid, *a, cs=cases, **k: [cs[pmcid]["record"].model_copy(deep=True)])
+        runner = FakeRunner(c1["response"], c1["review"], sub / "fake")
+        report = diag.run_bone_diagnosis(
+            diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                                 target_cases=4, max_documents=4),
+            "synthetic", sub / "run", runner_factory=lambda *a, r=runner: r,
+        )
+        assert report["accepted_cases"] == 0
+        state = read_json(sub / "run/state.json")
+        assert state["seen_documents"]["doi:10.1234/leaka"] == {"pmcid": "PMC401", "split": s0}
+        assert {"doi:10.1234/leaka", "doi:10.1234/extra", "pmcid:PMC401", "pmcid:PMC402", "pmcid:PMC403", "pmcid:PMC404"} <= set(state["blocked_documents"])
+        assert diag_rows(sub / "run/dataset/cases.jsonl") == []
+
+
+@pytest.mark.parametrize("parent_split,child_split", [("test", "train"), ("train", "test")])
+def test_issue1_continuation_blocks_third_article_and_preserves_seen_documents(tmp_path, monkeypatch, parent_split, child_split):
+    p_case = _build_diag_case(tmp_path, "PMC201", parent_split, doi="10.1234/leaka",
+                              extra_dois=["10.1234/linked"], colors=((10, 20, 30), (11, 20, 30)))
+    c2 = _build_diag_case(tmp_path, "PMC202", child_split, doi="10.1234/leaka",
+                          colors=((20, 30, 40), (21, 30, 40)), use_diag_source=True)
+    c3 = _build_diag_case(tmp_path, "PMC203", child_split, doi="10.1234/leaka",
+                          colors=((30, 40, 50), (31, 40, 50)), use_diag_source=True)
+    c4 = _build_diag_case(tmp_path, "PMC204", parent_split, doi="10.1234/linked",
+                          colors=((40, 50, 60), (41, 50, 60)), use_diag_source=True)
+    cases = {c["pmcid"]: c for c in (p_case, c2, c3, c4)}
+    selection = {"assignments": [c["assignment"] for c in (p_case, c2, c3, c4)]}
+    sel_path = tmp_path / "selection.json"; write_json(sel_path, selection)
+    bench_path = tmp_path / "bench.json"; write_json(bench_path, {"images": [{"sha256": "0" * 64, "pixel_sha256": "0" * 64}]})
+    monkeypatch.setattr(diag, "verify_trial_candidates", lambda p: selection)
+    monkeypatch.setattr(diag, "freeze_queue", lambda *a: [p_case["assignment"]])
+    monkeypatch.setattr(diag, "preflight_pmc_document", lambda pmcid, *a, **k: cases[pmcid]["preflight"])
+    monkeypatch.setattr(diag, "_pmc_licensed_figures", lambda pmcid, *a, **k: [cases[pmcid]["record"].model_copy(deep=True)])
+    parent = tmp_path / "parent"
+    p_runner = FakeRunner(p_case["response"], p_case["review"], tmp_path / "p-fake")
+    diag.run_bone_diagnosis(diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                                                 target_cases=7, max_documents=1),
+                            "synthetic", parent, runner_factory=lambda *a: p_runner)
+    monkeypatch.setattr(exp, "verify_trial_candidates", lambda p: selection)
+    monkeypatch.setattr(exp, "continuation_queue", lambda *a: [c2["assignment"], c3["assignment"], c4["assignment"]])
+    monkeypatch.setattr(exp, "preflight_pmc_document", lambda pmcid, *a, **k: cases[pmcid]["preflight"])
+    monkeypatch.setattr(exp, "_collect", lambda pf, *a, **k: [cases[pf["pmcid"]]["record"].model_copy(deep=True)])
+    child = tmp_path / "child"
+    c_runner = FakeRunner(c2["response"], c2["review"], tmp_path / "c-fake")
+    report = exp.expand_bone_diagnosis(
+        exp.ExpansionConfig(continue_from=str(parent), candidate_manifest=str(sel_path),
+                            benchmark_manifest=str(bench_path), target_cases=4, max_documents=4),
+        "synthetic", child, runner_factory=lambda *a: c_runner,
+    )
+    assert report["accepted_cases"] == 0
+    state = read_json(child / "state.json")
+    assert state["seen_documents"]["doi:10.1234/leaka"] == {"pmcid": "PMC201", "split": parent_split}
+    assert "doi:10.1234/linked" in state["blocked_documents"]
+    assert diag_rows(child / "dataset/cases.jsonl") == []
+
+
+def test_issue1_parent_preflight_only_rejection_cannot_be_overwritten(tmp_path, monkeypatch):
+    p_case = _build_diag_case(tmp_path, "PMC601", "test", doi="10.1234/preflight", colors=((10, 20, 30), (11, 20, 30)))
+    c2 = _build_diag_case(tmp_path, "PMC602", "train", doi="10.1234/preflight",
+                          colors=((20, 30, 40), (21, 30, 40)), use_diag_source=True)
+    c3 = _build_diag_case(tmp_path, "PMC603", "train", doi="10.1234/preflight",
+                          colors=((30, 40, 50), (31, 40, 50)), use_diag_source=True)
+    cases = {c["pmcid"]: c for c in (p_case, c2, c3)}
+    selection = {"assignments": [c["assignment"] for c in (p_case, c2, c3)]}
+    sel_path = tmp_path / "selection.json"; write_json(sel_path, selection)
+    bench_path = tmp_path / "bench.json"; write_json(bench_path, {"images": [{"sha256": "0" * 64, "pixel_sha256": "0" * 64}]})
+    monkeypatch.setattr(diag, "verify_trial_candidates", lambda p: selection)
+    monkeypatch.setattr(diag, "freeze_queue", lambda *a: [p_case["assignment"]])
+    monkeypatch.setattr(diag, "preflight_pmc_document", lambda pmcid, *a, **k: cases[pmcid]["preflight"])
+    monkeypatch.setattr(diag, "_pmc_licensed_figures", lambda pmcid, *a, **k: [])  # Rejected before accept.
+    parent = tmp_path / "parent"
+    diag.run_bone_diagnosis(diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                                                 target_cases=7, max_documents=1),
+                            "synthetic", parent, runner_factory=lambda *a: FakeRunner(p_case["response"], p_case["review"], tmp_path / "pf"))
+    monkeypatch.setattr(exp, "verify_trial_candidates", lambda p: selection)
+    monkeypatch.setattr(exp, "continuation_queue", lambda *a: [c2["assignment"], c3["assignment"]])
+    monkeypatch.setattr(exp, "preflight_pmc_document", lambda pmcid, *a, **k: cases[pmcid]["preflight"])
+    monkeypatch.setattr(exp, "_collect", lambda pf, *a, **k: [cases[pf["pmcid"]]["record"].model_copy(deep=True)])
+    child = tmp_path / "child"
+    report = exp.expand_bone_diagnosis(
+        exp.ExpansionConfig(continue_from=str(parent), candidate_manifest=str(sel_path),
+                            benchmark_manifest=str(bench_path), target_cases=3, max_documents=3),
+        "synthetic", child, runner_factory=lambda *a: FakeRunner(c2["response"], c2["review"], tmp_path / "cf"),
+    )
+    assert report["accepted_cases"] == 0
+    state = read_json(child / "state.json")
+    assert state["seen_documents"]["doi:10.1234/preflight"] == {"pmcid": "PMC601", "split": "test"}
+    assert "doi:10.1234/preflight" in state["blocked_documents"]
+
+
+def test_issue1_legacy_state_without_document_fields_resumes_safely():
+    legacy = {"accepted": [], "seen_pixels": {}, "blocked_pixels": []}
+    selection = {"assignments": []}
+    diag._apply_document_gate(legacy, "PMC1", "train", ["pmcid:PMC1", "doi:10.1234/x"], selection)
+    assert legacy["seen_documents"]["doi:10.1234/x"] == {"pmcid": "PMC1", "split": "train"}
+    assert legacy["blocked_documents"] == []
+    with pytest.raises(ValueError, match="known_collected_document_cross_partition"):
+        diag._apply_document_gate(legacy, "PMC2", "test", ["pmcid:PMC2", "doi:10.1234/x"], selection)
+    assert legacy["seen_documents"]["doi:10.1234/x"] == {"pmcid": "PMC1", "split": "train"}
+    assert "doi:10.1234/x" in legacy["blocked_documents"]
+
+
+@pytest.mark.parametrize("mode", ["doi", "pixel"])
+def test_issue13_continuation_after_parent_quarantine_inherits_blocklists(tmp_path, monkeypatch, mode):
+    c1 = _build_diag_case(tmp_path, "PMC101", "train", doi="10.1234/q" if mode == "doi" else None,
+                          colors=((10, 20, 30), (11, 20, 30)))
+    c2 = _build_diag_case(
+        tmp_path, "PMC102", "test" if mode == "doi" else "train",
+        doi="10.1234/q" if mode == "doi" else None,
+        colors=((10, 20, 30), (21, 30, 40)) if mode == "pixel" else ((20, 30, 40), (21, 30, 40)),
+    )
+    c3 = _build_diag_case(tmp_path, "PMC103", "train", colors=((50, 60, 70), (51, 60, 70)))
+    c4 = _build_diag_case(tmp_path, "PMC104", "train", colors=((80, 90, 100), (81, 90, 100)), use_diag_source=True)
+    c5 = _build_diag_case(
+        tmp_path, "PMC105", "train",
+        doi="10.1234/q" if mode == "doi" else None,
+        colors=((10, 20, 30), (120, 130, 140)) if mode == "pixel" else ((110, 120, 130), (111, 120, 130)),
+        use_diag_source=True,
+    )
+    cases = {c["pmcid"]: c for c in (c1, c2, c3, c4, c5)}
+    selection = {"assignments": [c["assignment"] for c in (c1, c2, c3, c4, c5)]}
+    sel_path = tmp_path / "selection.json"; write_json(sel_path, selection)
+    bench_path = tmp_path / "bench.json"; write_json(bench_path, {"images": [{"sha256": "0" * 64, "pixel_sha256": "0" * 64}]})
+    monkeypatch.setattr(diag, "verify_trial_candidates", lambda p: selection)
+    monkeypatch.setattr(diag, "freeze_queue", lambda *a: [c1["assignment"], c2["assignment"], c3["assignment"]])
+    monkeypatch.setattr(diag, "preflight_pmc_document", lambda pmcid, *a, **k: cases[pmcid]["preflight"])
+    monkeypatch.setattr(diag, "_pmc_licensed_figures", lambda pmcid, *a, **k: [cases[pmcid]["record"].model_copy(deep=True)])
+    parent = tmp_path / "parent"
+    diag.run_bone_diagnosis(diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                                                 target_cases=5, max_documents=3),
+                            "synthetic", parent, runner_factory=lambda *a: FakeRunner(c1["response"], c1["review"], tmp_path / "pf"))
+    assert len(diag_rows(parent / "dataset/cases.jsonl")) == 1  # Only PMC103 survived.
+
+    monkeypatch.setattr(exp, "verify_trial_candidates", lambda p: selection)
+    monkeypatch.setattr(exp, "continuation_queue", lambda *a: [c4["assignment"], c5["assignment"]])
+    monkeypatch.setattr(exp, "preflight_pmc_document", lambda pmcid, *a, **k: cases[pmcid]["preflight"])
+    monkeypatch.setattr(exp, "_collect", lambda pf, *a, **k: [cases[pf["pmcid"]]["record"].model_copy(deep=True)])
+    child = tmp_path / "child"
+    report = exp.expand_bone_diagnosis(
+        exp.ExpansionConfig(continue_from=str(parent), candidate_manifest=str(sel_path),
+                            benchmark_manifest=str(bench_path), target_cases=5, max_documents=2),
+        "synthetic", child, runner_factory=lambda *a: FakeRunner(c4["response"], c4["review"], tmp_path / "cf"),
+    )
+    assert report["inherited_cases"] == 1 and report["new_accepted_cases"] == 1 and report["accepted_cases"] == 2
+    child_state = read_json(child / "state.json")
+    if mode == "doi":
+        assert "doi:10.1234/q" in child_state["blocked_documents"]
+    else:
+        blocked_px = quality.inspect_image(c1["record"].images[0].path)["pixel_sha256"]
+        assert blocked_px in child_state["blocked_pixels"]
+    outcomes = {o["pmcid"]: o for o in child_state["outcomes"]}
+    assert outcomes["PMC104"]["status"] == "accepted"
+    assert outcomes["PMC105"]["status"] == "rejected"
+
+
+def test_issue13_prior_state_fails_closed_when_retained_case_conflicts(tmp_path):
+    parent = tmp_path / "parent"
+    c1 = _build_diag_case(tmp_path, "PMC701", "train", doi="10.1234/bad")
+    c2 = _build_diag_case(tmp_path, "PMC702", "test", doi="10.1234/bad")
+    write_json(parent / "preflights/PMC701.json", c1["preflight"])
+    write_json(parent / "preflights/PMC702.json", c2["preflight"])
+    bad_case = {"case_id": "c1", "split": "train", "document_keys": ["pmcid:PMC701", "doi:10.1234/bad"],
+                "record": c1["record"].model_dump(mode="json")}
+    diag._checkpoint(parent / "state.json", {
+        "accepted": [bad_case],
+        "outcomes": [{"pmcid": "PMC701", "split": "train", "status": "accepted"},
+                     {"pmcid": "PMC702", "split": "test", "status": "rejected"}],
+    })
+    with pytest.raises(ValueError, match="Parent original document cross-partition conflict"):
+        exp.prior_state([parent])
+
+
+# ---------------------------------------------------------------------------
+# #2: curated_source, source_recipes, localization, localization_export, detection_export
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bucket", ["raw_images", "undecodable_images"])
+def test_issue2_quarantined_btxrd_row_matching_raw_or_undecodable_blocks_entire_group(tmp_path, monkeypatch, bucket):
+    archive, *_ = btxrd_prepared.material(tmp_path, monkeypatch, corrupt_image=True)
+    source, index = tmp_path / "prepared", tmp_path / "quality"
+    btxrd_prepared.corpus.prepare_corpus(archive, source)
+    btxrd_curated.curation.curate_corpus(source, index)
+    invalid = btxrd_curated.read_rows(index / "quarantine.jsonl")[0]
+    bad_sha = invalid["image"]["integrity"]["sha256"]
+    if bucket == "raw_images":
+        bench = {"purpose": "evaluation_only", "images": [], "raw_images_version": "raw-image-identities-1",
+                 "raw_images": [{"sha256": bad_sha}]}
+    else:
+        bench = {"purpose": "evaluation_only", "images": [{"sha256": "0" * 64, "pixel_sha256": "0" * 64}],
+                 "undecodable_images": [{"sha256": bad_sha, "pixel_sha256": None}]}
+    loaded, report = curated_source.load_btxrd_quality_index(index, benchmark_manifest=bench)
+    assert loaded == [] and report["loaded_eligible_records"] == 0
+    assert report["benchmark_exclusions"]
+    assert bad_sha in report["benchmark_exclusions"][-1]["matched_image_sha256"]
+
+    bench_path = tmp_path / "bench.json"; write_json(bench_path, bench)
+    res_recipe = source_recipes.build_source_dataset(index, tmp_path / "recipe-run", target=2,
+                                                     benchmark_manifest=bench_path)
+    assert res_recipe["accepted_count"] == 0 and res_recipe["status"] == "partial"
+    res_loc = localization.build_localization_dataset(index, tmp_path / "loc-run", target=2,
+                                                      benchmark_manifest=bench_path)
+    assert res_loc["accepted_count"] == 0 and res_loc["status"] == "partial"
+
+
+def test_issue2_valid_btxrd_row_matching_undecodable_blocks_index_and_verifiers(tmp_path, monkeypatch):
+    import test_localization_pipeline as loc_fixtures
+    _, index = loc_fixtures.material(tmp_path, monkeypatch)
+    valid_row = btxrd_curated.read_rows(index / "eligible.jsonl")[0]
+    valid_sha = valid_row["image"]["integrity"]["sha256"]
+    bench = {"purpose": "evaluation_only", "images": [{"sha256": "0" * 64, "pixel_sha256": "0" * 64}],
+             "undecodable_images": [{"sha256": valid_sha, "pixel_sha256": None}]}
+    loaded, report = curated_source.load_btxrd_quality_index(index, benchmark_manifest=bench)
+    assert loaded == [] and report["benchmark_exclusions"]
+
+    # Build a clean non-empty localization package, then verify localization_export rejects undecodable_images overlap.
+    clean_bench = {"purpose": "evaluation_only", "images": [{"sha256": "f" * 64, "pixel_sha256": "e" * 64}]}
+    clean_bench_path = tmp_path / "clean-bench.json"; write_json(clean_bench_path, clean_bench)
+    loc_res = localization.build_localization_dataset(index, tmp_path / "loc-clean", target=1,
+                                                      benchmark_manifest=clean_bench_path)
+    assert loc_res["accepted_count"] == 1
+    loc_pkg = Path(loc_res["dataset"])
+    report = read_json(loc_pkg / "report.json")
+    manifest = read_json(loc_pkg / "manifest.json")
+    report["metadata"]["benchmark_manifest"] = bench
+    report["metadata"]["execution_request"]["benchmark_manifest_sha256"] = digest(bench)
+    report["metadata"]["config_fingerprint"] = digest(report["metadata"]["execution_request"])
+    write_json(loc_pkg / "report.json", report)
+    manifest["metadata"] = report["metadata"]
+    manifest["artifacts"]["report.json"] = sha(loc_pkg / "report.json")
+    write_json(loc_pkg / "manifest.json", manifest)
+    with pytest.raises(ValueError, match="overlaps evaluation identities"):
+        localization_export.verify_localization_export(loc_pkg)
+
+
+def test_issue2_detection_export_verify_rejects_undecodable_images(tmp_path, monkeypatch):
+    import test_localization_pipeline as loc_fixtures
+    from finetune_data_lab import detection_pipeline, supervision_audit
+    _, index = loc_fixtures.material(tmp_path, monkeypatch)
+    audit_dir = tmp_path / "absence-audit"
+    supervision_audit.audit_supervision(index, audit_dir)
+    loc_res = localization.build_localization_dataset(index, tmp_path / "loc-run", target=1)
+    assert loc_res["accepted_count"] == 1
+    det_res = detection_pipeline.build_detection_dataset(
+        Path(loc_res["dataset"]), index, tmp_path / "det-run", absence_audit=audit_dir,
+        positive_target=1, negative_target=1,
+    )
+    assert det_res["accepted_count"] == 2
+    det_pkg = Path(det_res["dataset"])
+    valid_sha = btxrd_curated.read_rows(index / "eligible.jsonl")[0]["image"]["integrity"]["sha256"]
+    bench = {"purpose": "evaluation_only", "images": [{"sha256": "0" * 64, "pixel_sha256": "0" * 64}],
+             "undecodable_images": [{"sha256": valid_sha, "pixel_sha256": None}]}
+    # Update manifest/report/request fingerprints to reach the benchmark check in _rederive.
+    report = read_json(det_pkg / "report.json")
+    report["metadata"]["benchmark_manifest"] = bench
+    report["metadata"]["execution_request"]["benchmark_manifest_sha256"] = digest(bench)
+    report["metadata"]["config_fingerprint"] = digest(report["metadata"]["execution_request"])
+    write_json(det_pkg / "report.json", report)
+    manifest = read_json(det_pkg / "manifest.json")
+    manifest["metadata"] = report["metadata"]
+    manifest["artifacts"]["report.json"] = sha(det_pkg / "report.json")
+    write_json(det_pkg / "manifest.json", manifest)
+    with pytest.raises(ValueError, match="overlaps evaluation identities"):
+        detection_export._rederive(det_pkg, report["metadata"])
+
+
+# ---------------------------------------------------------------------------
+# #3: bone_diagnosis*.py undecodable_images and WebP original_sha256
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bucket", ["raw_images", "undecodable_images"])
+@pytest.mark.parametrize("source_field", ["image", "original_sha256"])
+def test_issue3_diagnosis_and_expansion_reject_reserved_bytes(tmp_path, monkeypatch, bucket, source_field):
+    c1 = _build_diag_case(tmp_path, "PMC801", "train", colors=((12, 34, 56), (78, 90, 12)))
+    c2 = _build_diag_case(tmp_path, "PMC802", "train", colors=((22, 44, 66), (88, 99, 11)), use_diag_source=True)
+    target_sha = c1["record"].images[0].sha256 if source_field == "image" else "a" * 64
+    if source_field == "original_sha256":
+        c1["record"].metadata["image_provenance"] = [{"original_sha256": target_sha}]
+        c2["record"].metadata["image_provenance"] = [{"original_sha256": "b" * 64}]
+    target_sha2 = c2["record"].images[0].sha256 if source_field == "image" else "b" * 64
+    if bucket == "raw_images":
+        bench = {"purpose": "evaluation_only", "images": [], "raw_images_version": "raw-image-identities-1",
+                 "raw_images": [{"sha256": target_sha}, {"sha256": target_sha2}]}
+    else:
+        bench = {"purpose": "evaluation_only", "images": [{"sha256": "0" * 64, "pixel_sha256": "0" * 64}],
+                 "undecodable_images": [{"sha256": target_sha, "pixel_sha256": None},
+                                        {"sha256": target_sha2, "pixel_sha256": None}]}
+    sel = {"assignments": [c1["assignment"], c2["assignment"]]}
+    sel_path = tmp_path / "sel.json"; write_json(sel_path, sel)
+    bench_path = tmp_path / "bench.json"; write_json(bench_path, bench)
+    monkeypatch.setattr(diag, "verify_trial_candidates", lambda p: sel)
+    monkeypatch.setattr(diag, "freeze_queue", lambda *a: [c1["assignment"]])
+    monkeypatch.setattr(diag, "preflight_pmc_document", lambda pmcid, *a, **k: c1["preflight"])
+    monkeypatch.setattr(diag, "_pmc_licensed_figures", lambda pmcid, *a, **k: [c1["record"].model_copy(deep=True)])
+    parent = tmp_path / "parent"
+    rep = diag.run_bone_diagnosis(diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                                                       target_cases=1, max_documents=1),
+                                  "synthetic", parent, runner_factory=lambda *a: FakeRunner(c1["response"], c1["review"], tmp_path / "f1"))
+    assert rep["accepted_cases"] == 0
+    assert read_json(parent / "state.json")["outcomes"][0]["reason"] == "frozen_benchmark_identity_overlap"
+
+    monkeypatch.setattr(exp, "verify_trial_candidates", lambda p: sel)
+    monkeypatch.setattr(exp, "continuation_queue", lambda *a: [c2["assignment"]])
+    monkeypatch.setattr(exp, "preflight_pmc_document", lambda pmcid, *a, **k: c2["preflight"])
+    monkeypatch.setattr(exp, "_collect", lambda *a, **k: [c2["record"].model_copy(deep=True)])
+    child = tmp_path / "child"
+    rep2 = exp.expand_bone_diagnosis(exp.ExpansionConfig(continue_from=str(parent), candidate_manifest=str(sel_path),
+                                                         benchmark_manifest=str(bench_path), target_cases=1, max_documents=1),
+                                     "synthetic", child, runner_factory=lambda *a: FakeRunner(c2["response"], c2["review"], tmp_path / "f2"))
+    assert rep2["accepted_cases"] == 0
+    assert read_json(child / "state.json")["outcomes"][0]["reason"] == "frozen_benchmark_identity_overlap"
+
+
+# ---------------------------------------------------------------------------
+# #4: quality._connected_components dual digest + native_png16 fallback
+# ---------------------------------------------------------------------------
+
+def test_issue4_reencoded_gray16_matches_exif_rgb_digest_with_raw_images(tmp_path):
+    orig_bytes = _make_gray16_png(1234, compress_level=1)
+    reenc_bytes = _make_gray16_png(1234, compress_level=9)
+    assert _bytes_sha(orig_bytes) != _bytes_sha(reenc_bytes)
+    orig_path = tmp_path / "orig.png"; orig_path.write_bytes(orig_bytes)
+    reenc_path = tmp_path / "reenc.png"; reenc_path.write_bytes(reenc_bytes)
+    orig_info = quality.inspect_image(orig_path)
+    reenc_info = quality.inspect_image(reenc_path)
+    assert orig_info["pixel_sha256"] == reenc_info["pixel_sha256"]
+    rec = EvidenceRecord(id="rec16", source="synthetic", source_id="rec16", url="https://example.invalid",
+                         license="cc0-1.0", evidence="Synthetic 16-bit image", group_id="g16",
+                         images=[ImageRef(path=str(reenc_path), sha256=reenc_info["sha256"])])
+    bench = {"version": "union-test", "purpose": "evaluation_only",
+             "images": [{"sha256": orig_info["sha256"], "pixel_sha256": orig_info["pixel_sha256"]}],
+             "raw_images_version": "raw-image-identities-1", "raw_images": [{"sha256": "c" * 64}]}
+    kept, issues = quality.exclude_benchmark_groups([rec], bench)
+    assert kept == [] and len(issues) == 1
+    assert issues[0]["matched_pixel_sha256"] == [orig_info["pixel_sha256"]]
+
+
+@pytest.mark.parametrize("kind", ["gamma", "srgb", "icc", "trns"])
+def test_issue4_gray16_ancillary_chunks_do_not_crash_exclude_benchmark_groups(tmp_path, kind):
+    kwargs = {}
+    if kind == "gamma":
+        kwargs["chunk"] = (b"gAMA", struct.pack(">I", 45455))
+    elif kind == "srgb":
+        kwargs["chunk"] = (b"sRGB", b"\x00")
+    elif kind == "icc":
+        kwargs["icc_profile"] = b"\x00" * 16
+    else:
+        kwargs["transparency"] = 0
+    raw = _make_gray16_png(500, **kwargs)
+    path = tmp_path / f"{kind}.png"; path.write_bytes(raw)
+    info = quality.inspect_image(path)
+    rec = EvidenceRecord(id=f"r-{kind}", source="synthetic", source_id=kind, url="https://example.invalid",
+                         license="cc0-1.0", evidence="Synthetic ancillary chunk", group_id=f"g-{kind}",
+                         images=[ImageRef(path=str(path), sha256=info["sha256"])])
+    clean, rejected = quality.normalize_records([rec], "builtin")
+    assert len(clean) == 1 and not rejected
+    bench = {"purpose": "evaluation_only", "images": [{"sha256": "0" * 64, "pixel_sha256": "1" * 64}],
+             "raw_images_version": "raw-image-identities-1", "raw_images": [{"sha256": "2" * 64}]}
+    kept, issues = quality.exclude_benchmark_groups(clean, bench)
+    assert [r.id for r in kept] == [f"r-{kind}"] and issues == []
+
+
+def test_issue4_distinct_saturated_gray16_values_do_not_merge(tmp_path):
+    recs = []
+    for name, val in (("a", 1000), ("b", 1500), ("c", 2000)):
+        p = tmp_path / f"{name}.png"; p.write_bytes(_make_gray16_png(val))
+        recs.append(EvidenceRecord(id=name, source="synthetic", source_id=name, url="https://example.invalid",
+                                   license="cc0-1.0", evidence="Saturated white", group_id=name,
+                                   images=[ImageRef(path=str(p), sha256=_bytes_sha(p.read_bytes()))]))
+    components, _ = quality._connected_components(recs, native_gray16=True)
+    assert len(components) == 3
+
+
+# ---------------------------------------------------------------------------
+# #5: uls_voi_batch.py pre-isolated CT voxel deduplication
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("partial_indices", [(), (0,)])
+def test_issue5_pre_isolated_acquired_or_multi_reason_entry_still_dedups_ct_voxels(tmp_path, monkeypatch, partial_indices):
+    same = np.full((5, 7, 3), 512.0, dtype=np.float32)
+    ids = [f"bone_{100 + i:05d}_lesion_01" for i in range(10)]
+    ids[0] = "bone_90000_lesion_99"
+    args = make_uls_batch(tmp_path, monkeypatch, ids=ids, arrays={0: same, 3: same}, partial=partial_indices)
+    out = tmp_path / "pkg"
+    report = uls_batch.build_batch(*args, out)
+    decisions = uls_rows(out / "decisions.jsonl")
+    assert "official_test_prefix" in decisions[0]["reasons"]
+    assert "batch_native_voxel_duplicate_group" in decisions[0]["reasons"]
+    assert "batch_native_voxel_duplicate_group" in decisions[3]["reasons"]
+    assert report["accepted"] == 8
+
+
+# ---------------------------------------------------------------------------
+# #6: rrg_history.record_images singular "image"
+# ---------------------------------------------------------------------------
+
+def test_issue6_record_images_variants_and_dolchid_holdout_audit(tmp_path):
+    assert rrg_history.record_images({"images": ["a.png", "b.png"]}) == ["a.png", "b.png"]
+    assert rrg_history.record_images({"image": "images/case.png"}) == ["images/case.png"]
+    assert rrg_history.record_images({"input": {"image": "images/nested.png"}}) == ["images/nested.png"]
+    assert rrg_history.record_images({"images": [], "image": ""}) == []
+    assert rrg_history.record_images({"input": "not-a-dict"}) == []
+
+    data = tmp_path / "data"; runs = tmp_path / "runs"; runs.mkdir()
+    dolchid = data / "benchmarks/dolchid-rrg-cbct-holdout-v1"
+    graz = data / "benchmarks/graz-wrist-rrg-holdout-v1"
+    for pkg in (dolchid, graz):
+        (pkg / "images").mkdir(parents=True)
+    shared = b"shared-synthetic-bytes"
+    shared_sha = _bytes_sha(shared)
+    (dolchid / "images/c1.png").write_bytes(shared)
+    (dolchid / "test.jsonl").write_text(jsonl([{"sample_id": "d1", "patient_id": "DOLCHID:1", "split": "test",
+                                                "image": "images/c1.png"}]))
+    write_json(dolchid / "manifest.json", {"artifacts": {"images/c1.png": {"sha256": shared_sha}}})
+    (graz / "images/g1.png").write_bytes(shared)
+    (graz / "validation.jsonl").write_text(jsonl([{"sample_id": "g1", "patient_id": "GRAZPEDWRI-DX:1", "split": "validation",
+                                                    "images": ["images/g1.png"]}]))
+    write_json(graz / "manifest.json", {"files": {"images/g1.png": shared_sha}})
+    write_json(data / "catalog.json", {"assets": [
+        {"path": "benchmarks/dolchid-rrg-cbct-holdout-v1", "splits": {"test": 1}},
+        {"path": "benchmarks/graz-wrist-rrg-holdout-v1", "splits": {"validation": 1}},
+    ]})
+    history = rrg_history.index(data, runs)
+    assert shared_sha in rrg_history.excluded_images(history, "train")
+    assert rrg_history.audit(graz, data, runs)["checks_with_known_image_reuse"] == {"validation": 1}
+    assert rrg_history.audit(dolchid, data, runs)["checks_with_known_image_reuse"] == {"test": 1}
+
+
+# ---------------------------------------------------------------------------
+# #8: entity_cohort._pure_statement uncertainty modifiers
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "The Exampleoma was favored, and its WHO grade II remained uncertain.",
+    "The Exampleoma was favoured, and its WHO grade II remained uncertain.",
+    "The Exampleoma was probable, and its WHO grade II remained uncertain.",
+    "The Exampleoma was probably present, and its WHO grade II remained uncertain.",
+    "The Exampleoma was likely, and its WHO grade II remained uncertain.",
+    "The Exampleoma was presumed, and its WHO grade II remained uncertain.",
+    "The Exampleoma was equivocal, and its WHO grade II remained uncertain.",
+    "The Exampleoma was indeterminate, and its WHO grade II remained uncertain.",
+    "The Exampleoma cannot be excluded, and its WHO grade II remained uncertain.",
+    "The Exampleoma cannot be ruled out, and its WHO grade II remained uncertain.",
+    "The Exampleoma was suggestive, and its WHO grade II remained uncertain.",
+    "The Exampleoma was unconfirmed, and its WHO grade II remained uncertain.",
+    "The Exampleoma was undetermined, and its WHO grade II remained uncertain.",
+    "The lesion looked like Exampleoma, but it was favored, and its WHO grade II was uncertain.",
+    "The lesion looked like Exampleoma, but it cannot be excluded, and its WHO grade II was uncertain.",
+    "Probable Exampleoma, WHO grade II.",
+])
+def test_issue8_uncertainty_modifiers_block_entity_exemption(text):
+    record, raw, value = entity_value(attribute_text=text)
+    result = cohort_receipt(record, raw, value)
+    assert result["decision"]["attribute_decisions"][0]["status"] == "blocking"
+    assert result["decision"]["status"] == "uncertain"
+    assert cohort.cohort_decision(result) == "uncertain"
+
+
+# ---------------------------------------------------------------------------
+# #9: spine_trial_framework.py hardening
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bad_timeout", [float("nan"), float("inf"), float("-inf"), True, False, 0, -5])
+def test_issue9_rejects_invalid_timeout_before_creating_output(tmp_path, bad_timeout):
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="Invalid framework limits"):
+        stf.validate_trial_frameworks(tmp_path, tmp_path, tmp_path, tmp_path, out,
+                                      sys.executable, sys.executable, timeout=bad_timeout)
+    assert not out.exists()
+
+
+def test_issue9_implementations_closure_and_no_output_on_failed_parent(tmp_path, monkeypatch):
+    for required in ("__init__.py", "spine_trial.py", "spine_reference.py", "spine_geometry.py"):
+        assert required in stf.IMPLEMENTATIONS
+    dirs = [tmp_path / n for n in ("source", "reference", "trial", "processor")]
+    for d in dirs:
+        d.mkdir()
+    from finetune_data_lab import spine_trial
+    monkeypatch.setattr(spine_trial, "verify_trial", lambda *a: {"status": "failed", "accepted": 0})
+    out = tmp_path / "out-parent-fail"
+    with pytest.raises(ValueError, match="Parent trial verification did not pass"):
+        stf.validate_trial_frameworks(*dirs, out, sys.executable, sys.executable)
+    assert not out.exists()
+
+
+def test_issue9_symlink_and_view_hardening(tmp_path):
+    # _input_path rejects symlinked directory and symlinked ancestor.
+    real = tmp_path / "real"; real.mkdir()
+    link = tmp_path / "link"; link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(ValueError, match="aliases"):
+        stf._input_path(link, True)
+    # _pins rejects file symlink and dangling symlink.
+    (real / "alias.png").symlink_to(real / "missing.png")
+    with pytest.raises(ValueError, match="symlink"):
+        stf._pins(real)
+    # _contained rejects empty relative and intermediate symlinked ancestor dir.
+    trial = spine_fixture(tmp_path)
+    (trial / "images").rename(trial / "orig_images")
+    (trial / "images").symlink_to(trial / "reference_masks", target_is_directory=True)
+    with pytest.raises(ValueError, match="contained regular file"):
+        stf._contained(trial, "images/PRIVATE-0.png")
+    with pytest.raises(ValueError, match="Unsafe"):
+        stf._contained(trial, "")
+    # Restore clean fixture and test _view checks.
+    sub = tmp_path / "clean"; sub.mkdir()
+    trial2 = spine_fixture(sub)
+    data = [json.loads(x) for x in (trial2 / "accepted.jsonl").read_text().splitlines()]
+    bad_sha = copy.deepcopy(data); bad_sha[0]["image_sha256"] = "f" * 64
+    (trial2 / "accepted.jsonl").write_text(jsonl(bad_sha))
+    with pytest.raises(ValueError, match="image bytes"):
+        stf._view(trial2, sub / "s1", question=data[0]["question"])
+    bad_mask = copy.deepcopy(data)
+    (trial2 / bad_mask[0]["reference_only"]["reference_mask"]).unlink()
+    (trial2 / "accepted.jsonl").write_text(jsonl(data))
+    with pytest.raises(ValueError, match="contained regular file"):
+        stf._view(trial2, sub / "s2", question=data[0]["question"])
+    # Empty mask rejected.
+    empty = sub / "empty"; empty.mkdir()
+    trial3 = spine_fixture(empty)
+    d3 = [json.loads(x) for x in (trial3 / "accepted.jsonl").read_text().splitlines()]
+    mpath = trial3 / d3[0]["reference_only"]["reference_mask"]
+    Image.new("L", (7, 5), 0).save(mpath)
+    d3[0]["reference_only"]["mask_sha256"] = _bytes_sha(mpath.read_bytes())
+    (trial3 / "accepted.jsonl").write_text(jsonl(d3))
+    with pytest.raises(ValueError, match="nonempty binary PNG"):
+        stf._view(trial3, empty / "s3", question=d3[0]["question"])
+    # _write rejects NaN.
+    with pytest.raises(ValueError):
+        stf._write(tmp_path / "nan.json", {"x": float("nan")})
+
+
+def test_issue9_validate_worker_result_and_main_output_guards(tmp_path, monkeypatch):
+    receipt = {"code_files": {"a": "1" * 64}, "processor_files": {"p": "2" * 64}, "accepted": 2}
+    rsha = "3" * 64
+    good = {
+        "version": stf.VERSION, "status": "passed", "framework": "trl",
+        "code_files": receipt["code_files"], "processor_files": receipt["processor_files"],
+        "worker_inputs_sha256": rsha, "formal_training_rows_created": 0,
+        "training_started": False, "model_weights_loaded": False, "multi_image_order_verified": True,
+        "negative_controls": {k: True for k in stf.CONTROLS},
+        "original": {"samples": 2, "images": 2, "batch_count": 1, "batches": [{}], **{f: True for f in stf.FLAGS}},
+    }
+    stf._validate_worker_result(good, "trl", receipt, rsha)
+    for mutate in (
+        lambda r: r.update(training_started=True),
+        lambda r: r.update(model_weights_loaded=True),
+        lambda r: r.update(formal_training_rows_created=99),
+        lambda r: r.update(processor_files={}),
+        lambda r: r.update(worker_inputs_sha256="0" * 64),
+        lambda r: r.update(version="wrong"),
+        lambda r: r["original"].update(samples=0),
+        lambda r: r["original"].update(no_truncation=False),
+        lambda r: r["original"].update(prompt_mask_verified=False),
+        lambda r: r["negative_controls"].pop("multi_image_order_error_rejected"),
+        lambda r: r["negative_controls"].clear(),
+    ):
+        bad = copy.deepcopy(good); mutate(bad)
+        with pytest.raises(ValueError, match="complete evaluation preprocessing"):
+            stf._validate_worker_result(bad, "trl", receipt, rsha)
+
+    # Worker CLI output path validation.
+    d = tmp_path / "cli"; d.mkdir()
+    rpath = d / "worker-inputs.json"; rpath.write_text("{}")
+    wrong = d / "wrong.json"
+    monkeypatch.setattr(sys, "argv", [
+        "stf", "--worker", "trl", "--source", str(d), "--reference", str(d), "--trial", str(d),
+        "--processor", str(d), "--receipt", str(rpath), "--scratch", str(d), "--output", str(wrong),
+    ])
+    with pytest.raises(ValueError, match="receipt-neighbour"):
+        stf.main()
+
+
+# ---------------------------------------------------------------------------
+# #14: scripts/build_bone_rrg_ct_training.py verify() history replay
+# ---------------------------------------------------------------------------
+
+def test_issue14_ct_training_verify_replays_rrg_history(tmp_path, monkeypatch):
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    spec = importlib.util.spec_from_file_location(
+        "build_bone_rrg_ct_training_under_test",
+        Path(scripts_dir) / "build_bone_rrg_ct_training.py",
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    datasets = tmp_path / "datasets"; runs = tmp_path / "runs"; runs.mkdir()
+    holdout = datasets / "benchmarks/bone-rrg-3d-holdout-v2"; holdout.mkdir(parents=True)
+    write_json(holdout / "manifest.json", {"artifacts": {}})
+    meta = tmp_path / "meta.csv"; meta.write_text("synthetic")
+    publish = tmp_path / "publish"; publish.mkdir()
+
+    # Create 21 synthetic exams: rank 1 occupied by another catalog asset, rank 21 selected.
+    exams = [
+        {"study_id": f"STU_{i:04d}", "source_patient_group": f"PAT_{i:04d}", "report": "Findings: Normal.\nImpression: Normal.",
+         "report_sha256": mod.text_pin("Findings: Normal.\nImpression: Normal."), "source_volumes": []}
+        for i in range(21)
+    ]
+    blocked_exam = exams[0]
+    selected_exam = exams[20]
+    other_pkg = datasets / "benchmarks/dolchid-rrg-cbct-holdout-v1"; other_pkg.mkdir(parents=True)
+    (other_pkg / "test.jsonl").write_text(jsonl([{
+        "sample_id": "h1", "patient_id": "CancerVerse:" + blocked_exam["source_patient_group"],
+        "exam_id": blocked_exam["study_id"], "split": "test", "image": "images/x.png",
+    }]))
+    write_json(other_pkg / "manifest.json", {"artifacts": {"images/x.png": {"sha256": "d" * 64}}})
+    write_json(datasets / "catalog.json", {"assets": [{"path": "benchmarks/dolchid-rrg-cbct-holdout-v1", "splits": {"test": 1}}]})
+
+    monkeypatch.setattr(mod, "source_pool", lambda *a, **k: ([], set(), set(), set(), {"p": "1"}))
+    monkeypatch.setattr(mod, "negative_candidates",
+                        lambda _m, _k, deny, held: ([e for e in exams if e["source_patient_group"] not in deny and e["study_id"] not in held][:20], 20))
+    monkeypatch.setattr(mod, "evidence", lambda src: (["Normal."], "Normal.", "neg", []))
+    monkeypatch.setattr(mod, "isolated", lambda text: ("Normal.", "Normal."))
+    monkeypatch.setattr(mod, "phase_order", lambda *a: [])
+
+    rec_path = publish / "receipt.json"; write_json(rec_path, {"study_id": selected_exam["study_id"], "volumes": {}})
+    (publish / "train.jsonl").write_text(jsonl([{
+        "exam_id": selected_exam["study_id"], "patient_id": "CancerVerse:" + selected_exam["source_patient_group"],
+        "findings": "Normal.", "impression": "Normal.", "images": [],
+    }]))
+    (publish / "labels.jsonl").write_text(jsonl([{
+        "exam_id": selected_exam["study_id"], "source_receipt": "receipt.json", "volumes": [],
+    }]))
+    (publish / "clinical_evidence.jsonl").write_text(jsonl([{
+        "exam_id": selected_exam["study_id"], "publisher_report": selected_exam["report"],
+        "report_sha256": selected_exam["report_sha256"], "supported_quotes": ["Normal."],
+    }]))
+    files = {p.relative_to(publish).as_posix(): sha(p) for p in publish.rglob("*") if p.is_file()}
+    write_json(publish / "manifest.json", {
+        "version": mod.VERSION, "parents": {"p": "1"}, "frozen_holdout_sha256": sha(holdout / "manifest.json"), "files": files,
+    })
+    write_json(publish.with_suffix(".validation.json"), {"splits": {"train": 1}, "manifest_sha256": sha(publish / "manifest.json")})
+
+    res = mod.verify(publish, datasets, meta, run_root=runs)
+    assert res["status"] == "passed" and res["ct_exams_replayed"] == 1
+
+    # Verify denied_hashes from rrg_history.index is also enforced.
+    (other_pkg / "test.jsonl").write_text(jsonl([{
+        "sample_id": "h1", "patient_id": "CancerVerse:" + blocked_exam["source_patient_group"],
+        "exam_id": blocked_exam["study_id"], "split": "test", "image": "images/x.png",
+    }]))
+    vol_sha = "e" * 64
+    write_json(other_pkg / "manifest.json", {"artifacts": {"images/x.png": {"sha256": vol_sha}}})
+    (publish / "train.jsonl").write_text(jsonl([{
+        "exam_id": selected_exam["study_id"], "patient_id": "CancerVerse:" + selected_exam["source_patient_group"],
+        "findings": "Normal.", "impression": "Normal.", "images": ["vol.nii.gz"],
+    }]))
+    (publish / "labels.jsonl").write_text(jsonl([{
+        "exam_id": selected_exam["study_id"], "source_receipt": "receipt.json",
+        "volumes": [{"path": "vol.nii.gz", "sha256": vol_sha, "phase": None}],
+    }]))
+    files = {p.relative_to(publish).as_posix(): sha(p) for p in publish.rglob("*") if p.is_file() and p.name != "manifest.json"}
+    write_json(publish / "manifest.json", {
+        "version": mod.VERSION, "parents": {"p": "1"}, "frozen_holdout_sha256": sha(holdout / "manifest.json"), "files": files,
+    })
+    write_json(publish.with_suffix(".validation.json"), {"splits": {"train": 1}, "manifest_sha256": sha(publish / "manifest.json")})
+    with pytest.raises(ValueError, match="Wrong CT phase, exam or image binding"):
+        mod.verify(publish, datasets, meta, run_root=runs)
+
+    # Verify history drift yields explicit ValueError instead of KeyError.
+    write_json(datasets / "catalog.json", {"assets": []})
+    with pytest.raises(ValueError, match="missing from replayed candidate pool"):
+        mod.verify(publish, datasets, meta, run_root=runs)
+
+
+# ---------------------------------------------------------------------------
+# #15: package_audit._pixel_key full IHDR + fallback
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("color_type", [2, 4, 6])
+def test_issue15_pixel_key_handles_non_grayscale_16bit_png(tmp_path, color_type):
+    raw = _make_16bit_png_bytes("unused", color_type)
+    path = tmp_path / f"ct-{color_type}.png"; path.write_bytes(raw)
+    pin = _bytes_sha(raw)
+    expected = quality.inspect_image_bytes(raw, pin)["pixel_sha256"]
+    assert package_audit._pixel_key(path, pin) == expected
+    rec = EvidenceRecord(id=f"c{color_type}", source="synthetic", source_id=f"c{color_type}",
+                         url="https://example.invalid", license="cc0-1.0",
+                         evidence="a bright round mark is visible.", group_id=f"c{color_type}", split="train",
+                         images=[ImageRef(path=str(path), sha256=pin)])
+    rec.metadata["image_integrity"] = [quality.inspect_image_bytes(raw, pin)]
+    pkg = qa_package(tmp_path / f"pkg-{color_type}", rec)
+    audit = package_audit.audit_overlap(pkg, pixels=True)
+    assert audit["packages"][0]["splits"]["train"]["distinct_pixels"] == 1
+
+
+@pytest.mark.parametrize("kind", ["gamma", "srgb", "icc", "trns"])
+def test_issue15_pixel_key_falls_back_on_gray16_ancillary_chunks_and_checks_pin(tmp_path, kind):
+    kwargs = {}
+    if kind == "gamma":
+        kwargs["chunk"] = (b"gAMA", struct.pack(">I", 45455))
+    elif kind == "srgb":
+        kwargs["chunk"] = (b"sRGB", b"\x00")
+    elif kind == "icc":
+        kwargs["icc_profile"] = b"\x00" * 16
+    else:
+        kwargs["transparency"] = 0
+    raw = _make_gray16_png(1000, **kwargs)
+    path = tmp_path / f"gray-{kind}.png"; path.write_bytes(raw)
+    pin = _bytes_sha(raw)
+    expected = quality.inspect_image_bytes(raw, pin)["pixel_sha256"]
+    assert package_audit._pixel_key(path, pin) == expected
+    with pytest.raises(ValueError, match="hash mismatch"):
+        package_audit._pixel_key(path, "0" * 64)
+    rec = EvidenceRecord(id=f"g-{kind}", source="synthetic", source_id=f"g-{kind}",
+                         url="https://example.invalid", license="cc0-1.0",
+                         evidence="a bright round mark is visible.", group_id=f"g-{kind}", split="train",
+                         images=[ImageRef(path=str(path), sha256=pin)])
+    rec.metadata["image_integrity"] = [quality.inspect_image_bytes(raw, pin)]
+    pkg = qa_package(tmp_path / f"gpkg-{kind}", rec)
+    audit = package_audit.audit_overlap(pkg, pixels=True)
+    assert audit["packages"][0]["splits"]["train"]["distinct_pixels"] == 1
+
+
+# ---------------------------------------------------------------------------
+# #16: export.verify_export unconditional case schema check
+# ---------------------------------------------------------------------------
+
+def test_issue16_schema1_case_package_without_pairing_mode_rejected(tmp_path):
+    package = publish_case(tmp_path)
+    # Downgrade to schema_version=1 and strip pmc_pairing_mode, audit.jsonl, and task.json.
+    for name in ("manifest.json", "report.json"):
+        doc = json.loads((package / name).read_text())
+        doc["schema_version"] = 1
+        doc["metadata"].pop("pmc_pairing_mode", None)
+        (package / name).write_text(json.dumps(doc))
+    manifest = json.loads((package / "manifest.json").read_text())
+    for removed in ("audit.jsonl", "task.json"):
+        manifest["artifacts"].pop(removed, None)
+        p = package / removed
+        if p.exists():
+            p.unlink()
+    (package / "manifest.json").write_text(json.dumps(manifest))
+    rehash_case(package)
+    with pytest.raises(ValueError, match="case package requires dataset schema version"):
+        export.verify_export(package)

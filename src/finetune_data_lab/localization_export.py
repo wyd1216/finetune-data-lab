@@ -258,10 +258,14 @@ def verify_localization_export(output: Path) -> dict:
         for record in benchmark_sources:
             for image in record.images:
                 image.path = str(_contained(output, image.path))
+        from .source_isolation import reserved_bytes
         _, exclusions = exclude_benchmark_groups(benchmark_sources, benchmark)
-        known = {field: {v[field] for v in benchmark["images"]} for field in ("sha256", "pixel_sha256")}
-        if exclusions or (samples and any((r.get("image") or {}).get("integrity", {}).get(field) in known[field]
-                             for r in originals.values() for field in known)):
+        protected = reserved_bytes(benchmark)
+        known_pixels = {v["pixel_sha256"] for v in benchmark["images"]}
+        if exclusions or (samples and any(
+                (r.get("image") or {}).get("integrity", {}).get("sha256") in protected
+                or (r.get("image") or {}).get("integrity", {}).get("pixel_sha256") in known_pixels
+                for r in originals.values())):
             raise ValueError("Localization source group overlaps evaluation identities")
     decisions = _read_jsonl(output / "localization_quality.jsonl")
     decision_map = curated_source._keyed(decisions)

@@ -321,9 +321,9 @@ def _derive(acquisition_root, candidates_path, official_split_path, benchmark_ma
             if prefix in duplicate_prefixes: d["reasons"].append("duplicate_frozen_prefix")
             if pair["status"] != ACQUIRED: d["reasons"].append("source_pair_unavailable:"+str(pair.get("reason")))
             if d["reasons"]:
-                # An acquired CT with an unavailable mask still participates in
+                # Any quarantined candidate with a downloaded CT participates in
                 # conservative duplicate-volume rejection of the whole batch.
-                if pair["status"]!=ACQUIRED and pair.get("ct_path") and len(d["reasons"])==1:
+                if pair.get("ct_path"):
                     raw_path=trial._file(root,pair["ct_path"]);cc=candidate["ct_central_metadata"]
                     _require(raw_path.stat().st_size==cc["uncompressed_bytes"]<=trial.MAX_BYTES,"Partial CT bound/size differs")
                     raw=raw_path.read_bytes()
