@@ -198,3 +198,34 @@ def eligible_figure_image_indices(record: EvidenceRecord, receipt: dict) -> list
     """Return original image indices only after complete receipt verification."""
     verify_figure_gate_receipt(record, receipt)
     return list(receipt["eligible_image_indices"])
+
+
+def figure_gate_contract_v2(
+    *,
+    upstream_semantic_sha256: dict[str, str] | str | None = None,
+) -> dict:
+    """Additive v2 semantic contract decoupling rules from raw file SHA-256 locks.
+
+    Leaves v1 ``WHOLE_FIGURE_GATE_RULES_SHA256`` and ``figure_gate_contract()`` untouched.
+    """
+    from .ledger_sqlite import semantic_contract_v2
+
+    rules = {
+        "unsupported_patterns": _UNSUPPORTED_PATTERNS,
+        "absent_histology_pattern": _ABSENT_HISTOLOGY_PATTERN,
+        "panel_policy": "one_unsupported_panel_excludes_entire_original_figure",
+        "modality_policy": "one_supported_modality_matching_original_linkage",
+        "body_policy": "body_not_used_to_assign_figure_content",
+        "image_policy": "no_cropping_no_reordering_no_synthetic_patient_identity",
+    }
+    schema = {
+        "receipt_fields": list(_RECEIPT_FIELDS),
+        "figure_fields": list(_FIGURE_FIELDS),
+    }
+    return semantic_contract_v2(
+        contract_version="whole-figure-radiology-2",
+        rules=rules,
+        schema=schema,
+        upstream_semantic_sha256=upstream_semantic_sha256,
+        impl_paths=(Path(__file__), Path(case_evidence.__file__)),
+    )
