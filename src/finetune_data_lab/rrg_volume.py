@@ -12,22 +12,29 @@ WINDOW = (-500.0, 1500.0)
 
 
 def read_volume(path, shape=DEFAULT_SHAPE):
-    import nibabel as nib
     import numpy as np
     import torch
     from torch.nn.functional import interpolate
 
-    image = nib.load(str(path))
+    from .nifti_safe import load_nifti_safe
+
     shape = tuple(shape)
     require(len(shape) == 3 and all(type(n) is int and 1 < n <= 256 for n in shape), "Invalid CT batch shape")
-    require(len(image.shape) in (3, 4) and (len(image.shape) == 3 or image.shape[3] == 1)
-            and all(n > 1 for n in image.shape[:3]), "Invalid CT NIfTI dimensions")
-    require(np.isfinite(image.affine).all() and np.linalg.matrix_rank(image.affine[:3, :3]) == 3,
+    volume, _header, canonical_affine, info = load_nifti_safe(
+        path,
+        canonical=True,
+        as_dtype=np.float32,
+    )
+    native_shape = info["native_shape"]
+    native_affine = info["native_affine"]
+    require(len(native_shape) in (3, 4) and (len(native_shape) == 3 or native_shape[3] == 1)
+            and all(n > 1 for n in native_shape[:3]), "Invalid CT NIfTI dimensions")
+    require(np.isfinite(native_affine).all() and np.linalg.matrix_rank(native_affine[:3, :3]) == 3,
             "Invalid CT spatial transform")
-    canonical = nib.as_closest_canonical(image)
-    volume = canonical.get_fdata(dtype=np.float32)
     if volume.ndim == 4:
         volume = volume[..., 0]
+    if not volume.flags.writeable:
+        volume = np.array(volume, dtype=np.float32, copy=True)
     require(np.isfinite(volume).all(), "Non-finite CT voxel values")
     lo, hi = WINDOW
     np.clip(volume, lo, hi, out=volume)
@@ -39,8 +46,8 @@ def read_volume(path, shape=DEFAULT_SHAPE):
     scale = np.asarray(volume.shape) / np.asarray(shape[::-1])
     trans = np.diag([*scale, 1.0])
     trans[:3, 3] = (scale - 1.0) / 2.0
-    return result, {"native_shape_xyz": list(image.shape[:3]), "canonical_shape_xyz": list(volume.shape),
-                    "native_affine": image.affine.tolist(), "resampled_affine_xyz": (canonical.affine @ trans).tolist()}
+    return result, {"native_shape_xyz": list(native_shape[:3]), "canonical_shape_xyz": list(volume.shape),
+                    "native_affine": native_affine.tolist(), "resampled_affine_xyz": (canonical_affine @ trans).tolist()}
 
 
 class CTReportCollator:
