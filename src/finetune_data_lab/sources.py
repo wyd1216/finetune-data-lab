@@ -20,6 +20,7 @@ from .attribution import extract_jats_attribution
 from .models import EvidenceRecord, ImageRef, Settings, TaskSpec
 from .network import DownloadLimit, FetchError, Fetcher
 from .storage import append_event
+from .xml_safe import DEFAULT_MAX_XML_BYTES, parse_xml_bytes
 
 HF = "https://huggingface.co"
 VIEWER = "https://datasets-server.huggingface.co"
@@ -188,13 +189,20 @@ def _issue(issues: list[dict], source: str, source_id: str, reason: str, detail:
                    "reason": reason, "detail": detail})
 
 
-def _xml(data: bytes) -> ET.Element:
-    if b"<!ENTITY" in data:
-        raise FetchError("XML entity declarations are unsupported")
-    try:
-        return ET.fromstring(data)
-    except ET.ParseError as exc:
-        raise FetchError("Source returned invalid XML") from exc
+def _xml(
+    data: bytes,
+    *,
+    max_bytes: int = DEFAULT_MAX_XML_BYTES,
+    max_nodes: int = 100_000,
+    max_depth: int = 128,
+) -> ET.Element:
+    return parse_xml_bytes(
+        data,
+        max_bytes=max_bytes,
+        max_nodes=max_nodes,
+        max_depth=max_depth,
+        error_factory=FetchError,
+    )
 
 
 def _text(element: ET.Element | None) -> str:
@@ -510,7 +518,7 @@ def _pmc_licensed_figures(pmcid: str, prefix: str, metadata: dict, task: TaskSpe
     allowed = {normalize_license(item) for item in settings.sources.allowed_licenses}
     xml_url = _pmc_url(metadata["xml_url"], prefix)
     article_xml = _pmc_get(fetcher, xml_url, max_bytes=10_000_000)
-    article = _xml(article_xml)
+    article = _xml(article_xml, max_bytes=10_000_000)
     if article.get("article-type") in ("retraction", "correction", "expression-of-concern"):
         _issue(issues, "pmc", pmcid, "excluded_article_type")
         return []
@@ -706,7 +714,7 @@ def _pmc_records(task: TaskSpec, settings: Settings, root: Path, fetcher: Fetche
             try:
                 listing = _xml(fetcher.get(PMC_BUCKET + "/?" + urlencode({"list-type": "2", "prefix": pmcid + ".",
                                                                         "delimiter": "/", "max-keys": 20}),
-                                           max_bytes=1_000_000))
+                                           max_bytes=1_000_000), max_bytes=1_000_000)
                 prefixes = [node.text for node in listing.findall(".//{*}CommonPrefixes/{*}Prefix")
                             if node.text and re.fullmatch(pmcid + r"\.\d+/", node.text)]
                 if not prefixes:
@@ -770,7 +778,7 @@ def _pmc_paged_article(task, settings, root, fetcher, state, checkpoint):
     if pending["prefixes"] is None:
         listing = _xml(fetcher.get(PMC_BUCKET + "/?" + urlencode({"list-type": "2", "prefix": pmcid + ".",
                                                                 "delimiter": "/", "max-keys": 20}),
-                                   max_bytes=1_000_000))
+                                   max_bytes=1_000_000), max_bytes=1_000_000)
         prefixes = [node.text for node in listing.findall(".//{*}CommonPrefixes/{*}Prefix")
                     if node.text and re.fullmatch(pmcid + r"\.\d+/", node.text)]
         pending["prefixes"] = sorted(prefixes, key=lambda value: int(value.split(".")[-1].strip("/")), reverse=True)[:5]

@@ -52,7 +52,7 @@ def _pixel_key(path, pin):
     if path.name.lower().endswith((".nii", ".nii.gz")):
         raise ValueError("Pixel audit requires PNG/JPEG images. Native CT volumes support byte comparison only.")
     raw = path.read_bytes()
-    if raw.startswith(b"\x89PNG\r\n\x1a\n") and raw[24:25] == b"\x10":
+    if raw.startswith(b"\x89PNG\r\n\x1a\n") and raw[24:26] == bytes([16, 0]):
         from .grayscale16 import native_png16
         _, info = native_png16(raw)
         require(info["sha256"] == pin, "Native image changed after verification")

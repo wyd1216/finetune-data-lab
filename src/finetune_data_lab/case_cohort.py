@@ -10,7 +10,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import xml.etree.ElementTree as ET
 from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, model_validator
@@ -18,6 +17,7 @@ from pydantic import ConfigDict, Field, model_validator
 from .case_evidence import _paragraph_text, _paths, _tag, verify_case_linkage
 from .case_phase import PHASE_RULES_SHA256, _body_scopes
 from .models import EvidenceRecord, StrictModel
+from .xml_safe import parse_xml_bytes
 
 COHORT_POLICY_NAME = "source_reported_bone_centered_tumor"
 LEGACY_CASE_COHORT_VERSION = "source-bone-centered-cohort-1"
@@ -320,7 +320,10 @@ def _source(record: EvidenceRecord, xml_bytes: bytes) -> tuple[dict, dict[str, d
     verify_case_linkage(record, xml_bytes)
     units = {p["locator"]: {"locator": p["locator"], "kind": "case_body", "text": p["text"]}
              for p in linkage["reference_only_paragraphs"]}
-    root = ET.fromstring(xml_bytes)
+    root = parse_xml_bytes(
+        xml_bytes,
+        error_factory=lambda msg: ValueError(f"invalid_case_xml: {msg}"),
+    )
     paths, parents = _paths(root)
     for node in root.iter():
         locator = paths[node]

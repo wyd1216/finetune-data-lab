@@ -24,6 +24,7 @@ from .attribution import extract_jats_attribution
 from .case_phase import (_body_scopes, _figure_receipt, CASE_PHASE_VERSION,
                          PHASE_RULES_SHA256_BY_VERSION)
 from .figure_gate import inspect_figure_caption, WHOLE_FIGURE_GATE_RULES_SHA256
+from .xml_safe import parse_xml_bytes
 
 VERSION = "diagnosis-original-jats-1"
 CASE_LINKAGE_VERSION = SINGLE_MODALITY_CASE_LINKAGE_VERSION = VERSION
@@ -84,14 +85,11 @@ def _source_id(version, locator, linkage_version):
     return f"{version.rstrip('/')}:{linkage_version}:{_sha(locator.encode())[:16]}"
 
 def _document(raw: bytes, *, version: str = CASE_LINKAGE_VERSION) -> dict:
-    if not isinstance(raw, bytes) or not raw or len(raw) > 10_000_000:
-        raise _Reject("invalid_case_xml", "Expected bounded original JATS XML bytes")
-    if b"<!ENTITY" in raw.upper() or b"\x00" in raw:
-        raise _Reject("invalid_case_xml", "Entity declarations and UTF-16/32 XML are unsupported")
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError as exc:
-        raise _Reject("invalid_case_xml", "Invalid JATS XML") from exc
+    root = parse_xml_bytes(
+        raw,
+        max_bytes=10_000_000,
+        error_factory=lambda msg: _Reject("invalid_case_xml", msg),
+    )
     article_type = root.get("article-type", "")
     front = _child(root, "front")
     explicit_case = any(re.search(r"\bcase[ -]report\b", _text(n), re.I)

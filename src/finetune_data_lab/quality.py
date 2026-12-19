@@ -5,6 +5,7 @@ import hashlib
 import io
 import math
 import re
+import warnings
 from pathlib import Path
 from threading import RLock
 
@@ -38,23 +39,37 @@ def inspect_image_bytes(raw: bytes, expected_sha256: str | None = None) -> dict:
         previous = ImageFile.LOAD_TRUNCATED_IMAGES
         ImageFile.LOAD_TRUNCATED_IMAGES = False
         try:
-            with Image.open(io.BytesIO(raw)) as image:
-                if image.format not in {"PNG", "JPEG"}:
-                    raise ValueError(f"unsupported image format: {image.format}")
-                image.verify()
-            # verify() checks structure; load() catches truncated pixel data too.
-            with Image.open(io.BytesIO(raw)) as image:
-                image.load()
-                # EXIF orientation is part of the displayed image. Canonical RGB
-                # removes lossless container/mode differences, but deliberately
-                # does not call visually similar or lossy recompressions equal.
-                pixels = ImageOps.exif_transpose(image).convert("RGB")
-                header = f"{PIXEL_DIGEST_VERSION}\0{pixels.width}\0{pixels.height}\0RGB\0".encode("ascii")
-                pixel_digest = hashlib.sha256(header + pixels.tobytes()).hexdigest()
-                return {"sha256": digest, "format": image.format, "width": image.width,
-                        "height": image.height, "bytes": len(raw),
-                        "pixel_sha256": pixel_digest, "pixel_digest_version": PIXEL_DIGEST_VERSION,
-                        "oriented_width": pixels.width, "oriented_height": pixels.height}
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", Image.DecompressionBombWarning)
+                with Image.open(io.BytesIO(raw)) as image:
+                    if image.format not in {"PNG", "JPEG"}:
+                        raise ValueError(f"unsupported image format: {image.format}")
+                    max_pixels = Image.MAX_IMAGE_PIXELS
+                    if max_pixels is not None and image.width * image.height > max_pixels:
+                        raise Image.DecompressionBombError(
+                            f"Image size ({image.width * image.height} pixels) exceeds limit of {max_pixels} pixels"
+                        )
+                    image.verify()
+                # verify() checks structure; load() catches truncated pixel data too.
+                with Image.open(io.BytesIO(raw)) as image:
+                    max_pixels = Image.MAX_IMAGE_PIXELS
+                    if max_pixels is not None and image.width * image.height > max_pixels:
+                        raise Image.DecompressionBombError(
+                            f"Image size ({image.width * image.height} pixels) exceeds limit of {max_pixels} pixels"
+                        )
+                    image.load()
+                    # EXIF orientation is part of the displayed image. Canonical RGB
+                    # removes lossless container/mode differences, but deliberately
+                    # does not call visually similar or lossy recompressions equal.
+                    pixels = ImageOps.exif_transpose(image).convert("RGB")
+                    header = f"{PIXEL_DIGEST_VERSION}\0{pixels.width}\0{pixels.height}\0RGB\0".encode("ascii")
+                    pixel_digest = hashlib.sha256(header + pixels.tobytes()).hexdigest()
+                    return {"sha256": digest, "format": image.format, "width": image.width,
+                            "height": image.height, "bytes": len(raw),
+                            "pixel_sha256": pixel_digest, "pixel_digest_version": PIXEL_DIGEST_VERSION,
+                            "oriented_width": pixels.width, "oriented_height": pixels.height}
+        except Image.DecompressionBombWarning as exc:
+            raise Image.DecompressionBombError(str(exc)) from exc
         finally:
             ImageFile.LOAD_TRUNCATED_IMAGES = previous
 

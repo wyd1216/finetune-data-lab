@@ -15,14 +15,18 @@ from collections import Counter
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit, urlunsplit
 
+from .jats_dom import extract_section_paragraphs
 from .models import EvidenceRecord
+from .xml_safe import parse_xml_bytes
 
 CASE_LINKAGE_VERSION = "pmc-single-case-3"
 SINGLE_MODALITY_CASE_LINKAGE_VERSION = "pmc-single-case-4"
+JATS_DOM_CASE_LINKAGE_VERSION = "pmc-single-case-5"
 _LEGACY_VERSION = "pmc-single-case-1"
 _CAPTION_ONLY_VERSION = "pmc-single-case-2"
+_SINGLE_MODALITY_VERSIONS = {SINGLE_MODALITY_CASE_LINKAGE_VERSION, JATS_DOM_CASE_LINKAGE_VERSION}
 _SUPPORTED_VERSIONS = {_LEGACY_VERSION, _CAPTION_ONLY_VERSION, "pmc-single-case-3",
-                       SINGLE_MODALITY_CASE_LINKAGE_VERSION}
+                       SINGLE_MODALITY_CASE_LINKAGE_VERSION, JATS_DOM_CASE_LINKAGE_VERSION}
 _HASH = re.compile(r"[a-f0-9]{64}\Z")
 _CASE_TITLES = {"case report", "case presentation", "presentation of case"}
 _FLOATS = {"fig", "table-wrap", "boxed-text", "supplementary-material"}
@@ -179,14 +183,11 @@ def _figure_info(node: ET.Element, paths: dict) -> dict:
 
 
 def _document(raw: bytes, *, version: str = CASE_LINKAGE_VERSION) -> dict:
-    if not isinstance(raw, bytes) or not raw or len(raw) > 10_000_000:
-        raise _Reject("invalid_case_xml", "Expected bounded original JATS XML bytes")
-    if b"<!ENTITY" in raw.upper() or b"\x00" in raw:
-        raise _Reject("invalid_case_xml", "Entity declarations and UTF-16/32 XML are unsupported")
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError as exc:
-        raise _Reject("invalid_case_xml", "Invalid JATS XML") from exc
+    root = parse_xml_bytes(
+        raw,
+        max_bytes=10_000_000,
+        error_factory=lambda msg: _Reject("invalid_case_xml", msg),
+    )
     if _tag(root) != "article" or root.get("article-type") != "case-report":
         raise _Reject("unsupported_case_article_type", "Only explicitly typed JATS case-report articles are supported")
     paths, parents = _paths(root)
@@ -199,37 +200,41 @@ def _document(raw: bytes, *, version: str = CASE_LINKAGE_VERSION) -> dict:
         raise _Reject("ambiguous_case_sections", "Exactly one explicitly titled single-case section is required")
     section = sections[0]
     section_title = _text(_child(section, "title"))
-    paragraphs, references = [], []
-    for node in section.iter():
-        if _tag(node) != "p":
-            continue
-        ancestor = parents.get(node)
-        excluded = False
-        while ancestor is not None and ancestor is not section:
-            if _tag(ancestor) in _FLOATS:
-                excluded = True
-                break
-            ancestor = parents.get(ancestor)
-        if excluded:
-            continue
-        text = _paragraph_text(node)
-        if not text:
-            continue
-        xrefs = []
-        for xref in _narrative_nodes(node):
-            if _tag(xref) == "xref" and xref.get("ref-type") == "fig":
-                for identifier in xref.get("rid", "").split():
-                    if identifier not in xrefs:
-                        xrefs.append(identifier)
-                    references.append({"reference_index": len(references), "paragraph_locator": paths[node],
-                                       "xref_locator": paths[xref], "xref_rid": xref.get("rid", ""),
-                                       "xref_text": _text(xref), "figure_id": identifier})
-        paragraphs.append({"locator": paths[node], "text": text, "xrefs": xrefs})
+    xref_spans = None
+    if version == JATS_DOM_CASE_LINKAGE_VERSION:
+        paragraphs, references, xref_spans = extract_section_paragraphs(section, paths, parents)
+    else:
+        paragraphs, references = [], []
+        for node in section.iter():
+            if _tag(node) != "p":
+                continue
+            ancestor = parents.get(node)
+            excluded = False
+            while ancestor is not None and ancestor is not section:
+                if _tag(ancestor) in _FLOATS:
+                    excluded = True
+                    break
+                ancestor = parents.get(ancestor)
+            if excluded:
+                continue
+            text = _paragraph_text(node)
+            if not text:
+                continue
+            xrefs = []
+            for xref in _narrative_nodes(node):
+                if _tag(xref) == "xref" and xref.get("ref-type") == "fig":
+                    for identifier in xref.get("rid", "").split():
+                        if identifier not in xrefs:
+                            xrefs.append(identifier)
+                        references.append({"reference_index": len(references), "paragraph_locator": paths[node],
+                                           "xref_locator": paths[xref], "xref_rid": xref.get("rid", ""),
+                                           "xref_text": _text(xref), "figure_id": identifier})
+            paragraphs.append({"locator": paths[node], "text": text, "xrefs": xrefs})
     titles = [_text(node) for node in body.iter() if _tag(node) == "title"]
     article_titles = [_text(node) for node in root.iter() if _tag(node) == "article-title"
                       and "/front[" in paths[node]]
     narrative = "\n".join(row["text"] for row in paragraphs)
-    if version == SINGLE_MODALITY_CASE_LINKAGE_VERSION:
+    if version in _SINGLE_MODALITY_VERSIONS:
         if _NONHUMAN_CASE.search("\n".join([*article_titles, narrative])):
             raise _Reject("nonhuman_case_context", "Explicit nonhuman case context is unsupported for the human clinical contract")
         if not _HUMAN_CASE.search(narrative):
@@ -256,8 +261,11 @@ def _document(raw: bytes, *, version: str = CASE_LINKAGE_VERSION) -> dict:
         if not identifier or identifier in figures:
             raise _Reject("ambiguous_figure_identifiers", "Every figure must have a unique source ID")
         figures[identifier] = info
-    return {"pmcid": next(iter(identifiers)), "section_locator": paths[section],
-            "section_title": section_title, "paragraphs": paragraphs, "figures": figures, "references": references}
+    document = {"pmcid": next(iter(identifiers)), "section_locator": paths[section],
+                "section_title": section_title, "paragraphs": paragraphs, "figures": figures, "references": references}
+    if xref_spans is not None:
+        document["xref_spans"] = xref_spans
+    return document
 
 
 def _modality(caption: str) -> str | None:
@@ -283,7 +291,7 @@ def figure_modality(caption: str) -> str | None:
 
 
 def _version_modality(caption: str, version: str) -> str | None:
-    return figure_modality(caption) if version in {"pmc-single-case-3", SINGLE_MODALITY_CASE_LINKAGE_VERSION} else _modality(caption)
+    return figure_modality(caption) if version in {"pmc-single-case-3", *_SINGLE_MODALITY_VERSIONS} else _modality(caption)
 
 
 def inspect_single_case(article_xml: bytes, *, version: str = SINGLE_MODALITY_CASE_LINKAGE_VERSION) -> dict:
@@ -361,7 +369,7 @@ def assemble_single_case(article_xml: bytes, figure_records: list[EvidenceRecord
                 continue
             if _AMBIGUITY.search(info["caption"]):
                 raise _Reject("ambiguous_multiple_cases", "Selected caption suggests multiple patients/cases")
-            if linkage_version == SINGLE_MODALITY_CASE_LINKAGE_VERSION and _NONHUMAN_CASE.search(info["caption"]):
+            if linkage_version in _SINGLE_MODALITY_VERSIONS and _NONHUMAN_CASE.search(info["caption"]):
                 raise _Reject("nonhuman_case_context", "Selected caption identifies a nonhuman subject")
             selected.append(info | {"source_record_id": record.id, "source_id": record.source_id,
                                     "modality": modality, "image_sha256": [image.sha256 for image in record.images],
@@ -385,11 +393,11 @@ def assemble_single_case(article_xml: bytes, figure_records: list[EvidenceRecord
             else "unsupported_or_ambiguous_figure_modality")}
             for identifier, info in document["figures"].items() if identifier in referenced - selected_ids}
         images = [image.model_copy(deep=True) for record in records for image in record.images]
-        minimum_images = 1 if linkage_version == SINGLE_MODALITY_CASE_LINKAGE_VERSION else 2
+        minimum_images = 1 if linkage_version in _SINGLE_MODALITY_VERSIONS else 2
         if not minimum_images <= len(images) <= 8 or len({image.sha256 for image in images}) != len(images):
             raise _Reject("insufficient_or_duplicate_case_images", f"A case requires {minimum_images}..8 distinct original images")
         modalities = sorted({row["modality"] for row in selected})
-        if linkage_version != SINGLE_MODALITY_CASE_LINKAGE_VERSION and len(modalities) < 2:
+        if linkage_version not in _SINGLE_MODALITY_VERSIONS and len(modalities) < 2:
             raise _Reject("insufficient_case_modalities", "At least two explicitly identified modalities are required")
         bindings = []
         for figure in selected:
@@ -408,6 +416,8 @@ def assemble_single_case(article_xml: bytes, figure_records: list[EvidenceRecord
                    "figure_reference_bindings": _reference_bindings(document, selected_ids, omitted),
                    "omitted_figures": list(omitted.values()),
                    "evidence_sha256": _sha(evidence.encode())}
+        if linkage_version == JATS_DOM_CASE_LINKAGE_VERSION:
+            linkage["xref_spans"] = document["xref_spans"]
         linkage["linkage_sha256"] = _digest(linkage)
         metadata = copy.deepcopy(first.metadata)
         for field in ("figure_id", "image_integrity", "normalized_evidence", "split_group", "image_provenance"):
@@ -478,10 +488,14 @@ def _verify_v2_references(linkage: dict, figures: list[dict], paragraphs: list[d
     bindings = linkage["figure_reference_bindings"]
     if not isinstance(bindings, list) or not bindings:
         raise ValueError("case source xref bindings are missing")
+    expected_binding_keys = {"reference_index", "paragraph_locator", "xref_locator", "xref_rid", "xref_text",
+                             "figure_id", "figure_locator", "selected", "omission_reason"}
+    is_dom_v5 = linkage["version"] == JATS_DOM_CASE_LINKAGE_VERSION
+    if is_dom_v5:
+        expected_binding_keys.add("xref_span")
     covered, nodes = set(), {}
     for index, row in enumerate(bindings):
-        if set(row) != {"reference_index", "paragraph_locator", "xref_locator", "xref_rid", "xref_text",
-                        "figure_id", "figure_locator", "selected", "omission_reason"}:
+        if set(row) != expected_binding_keys:
             raise ValueError("invalid case source xref fields")
         identifier, locator = row["figure_id"], row["paragraph_locator"]
         if (type(row["reference_index"]) is not int or row["reference_index"] != index
@@ -495,15 +509,42 @@ def _verify_v2_references(linkage: dict, figures: list[dict], paragraphs: list[d
                 or type(row["selected"]) is not bool or row["selected"] != (identifier in selected)
                 or row["omission_reason"] != (None if identifier in selected else omitted[identifier]["reason"])):
             raise ValueError("case source xref binding mismatch")
+        if is_dom_v5:
+            span = row["xref_span"]
+            if (not isinstance(span, list) or len(span) != 2
+                    or type(span[0]) is not int or type(span[1]) is not int
+                    or not (0 <= span[0] <= span[1] <= len(by_paragraph[locator]["text"]))):
+                raise ValueError("invalid case source xref span")
         covered.add((locator, identifier))
         nodes.setdefault((locator, row["xref_locator"]), []).append(row)
     if covered != expected_pairs:
         raise ValueError("case source xref coverage is incomplete")
     for rows in nodes.values():
         first = rows[0]
-        if (any(row["xref_rid"] != first["xref_rid"] or row["xref_text"] != first["xref_text"] for row in rows)
+        if (any(row["xref_rid"] != first["xref_rid"] or row["xref_text"] != first["xref_text"]
+                or (is_dom_v5 and row["xref_span"] != first["xref_span"]) for row in rows)
                 or [row["figure_id"] for row in rows] != first["xref_rid"].split()):
             raise ValueError("case source xref targets are incomplete")
+    if is_dom_v5:
+        xref_spans = linkage.get("xref_spans")
+        if not isinstance(xref_spans, list) or not xref_spans:
+            raise ValueError("case source xref_spans are missing")
+        seen_spans = []
+        for entry in xref_spans:
+            if set(entry) != {"paragraph_locator", "xref_locator", "xref_rid", "rids", "span", "xref_text", "scope_coverage"}:
+                raise ValueError("invalid case source xref_span entry")
+            key = (entry["paragraph_locator"], entry["xref_locator"])
+            node_rows = nodes.get(key)
+            if (not node_rows
+                    or entry["xref_rid"] != node_rows[0]["xref_rid"]
+                    or entry["rids"] != [r["figure_id"] for r in node_rows]
+                    or entry["span"] != node_rows[0]["xref_span"]
+                    or entry["xref_text"] != node_rows[0]["xref_text"]
+                    or entry["scope_coverage"] not in {"panel_limited", "whole_figure_reference"}):
+                raise ValueError("case source xref_spans mismatch")
+            seen_spans.append(key)
+        if len(seen_spans) != len(set(seen_spans)) or set(seen_spans) != set(nodes):
+            raise ValueError("case source xref_spans coverage mismatch")
     return omitted
 
 
@@ -517,6 +558,8 @@ def _verify(record: EvidenceRecord, linkage: dict, article_xml: bytes | None) ->
                      "evidence_sha256", "linkage_sha256"}
     if linkage_version != _LEGACY_VERSION:
         expected_keys |= {"generation_evidence_policy", "figure_reference_bindings", "omitted_figures"}
+    if linkage_version == JATS_DOM_CASE_LINKAGE_VERSION:
+        expected_keys.add("xref_spans")
     if set(linkage) != expected_keys:
         raise ValueError("invalid case_linkage fields")
     if (linkage["article_type"] != "case-report"
@@ -555,7 +598,7 @@ def _verify(record: EvidenceRecord, linkage: dict, article_xml: bytes | None) ->
                 or len(set(row["xrefs"])) != len(row["xrefs"])):
             raise ValueError("invalid case paragraph evidence")
         seen.add(row["locator"])
-    if linkage_version == SINGLE_MODALITY_CASE_LINKAGE_VERSION:
+    if linkage_version in _SINGLE_MODALITY_VERSIONS:
         narrative = "\n".join(row["text"] for row in paragraphs)
         if _NONHUMAN_CASE.search(narrative) or not _HUMAN_CASE.search(narrative):
             raise ValueError("human case narrative is unconfirmed or explicitly nonhuman")
@@ -576,7 +619,7 @@ def _verify(record: EvidenceRecord, linkage: dict, article_xml: bytes | None) ->
                 or figure["modality"] != _version_modality(figure["caption"], linkage_version)
                 or not figure["figure_locator"].startswith("/article[1]/")):
             raise ValueError("case figure identity or modality mismatch")
-        if linkage_version == SINGLE_MODALITY_CASE_LINKAGE_VERSION and _NONHUMAN_CASE.search(figure["caption"]):
+        if linkage_version in _SINGLE_MODALITY_VERSIONS and _NONHUMAN_CASE.search(figure["caption"]):
             raise ValueError("case figure identifies a nonhuman subject")
         figure_ids.add(identifier)
         hashes, image_urls, hrefs = figure["image_sha256"], figure["image_urls"], figure["graphic_hrefs"]
@@ -600,11 +643,11 @@ def _verify(record: EvidenceRecord, linkage: dict, article_xml: bytes | None) ->
         raise ValueError("case paragraph-to-figure linkage mismatch")
     omitted = _verify_v2_references(linkage, figures, paragraphs) if linkage_version != _LEGACY_VERSION else {}
     modalities = sorted({row["modality"] for row in figures})
-    minimum_images = 1 if linkage_version == SINGLE_MODALITY_CASE_LINKAGE_VERSION else 2
-    if ((linkage_version != SINGLE_MODALITY_CASE_LINKAGE_VERSION and len(modalities) < 2)
+    minimum_images = 1 if linkage_version in _SINGLE_MODALITY_VERSIONS else 2
+    if ((linkage_version not in _SINGLE_MODALITY_VERSIONS and len(modalities) < 2)
             or linkage["modalities"] != modalities):
         message = ("case requires at least one explicitly identified supported modality"
-                   if linkage_version == SINGLE_MODALITY_CASE_LINKAGE_VERSION
+                   if linkage_version in _SINGLE_MODALITY_VERSIONS
                    else "case requires multiple explicitly identified modalities")
         raise ValueError(message)
     if (linkage["image_bindings"] != bindings or not minimum_images <= len(bindings) <= 8
@@ -630,3 +673,6 @@ def _verify(record: EvidenceRecord, linkage: dict, article_xml: bytes | None) ->
         if linkage_version != _LEGACY_VERSION:
             if _reference_bindings(document, figure_ids, omitted) != linkage["figure_reference_bindings"]:
                 raise ValueError("original case xref bindings mismatch")
+        if linkage_version == JATS_DOM_CASE_LINKAGE_VERSION:
+            if document["xref_spans"] != linkage["xref_spans"]:
+                raise ValueError("original case xref_spans mismatch")
