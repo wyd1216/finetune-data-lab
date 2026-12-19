@@ -85,6 +85,17 @@ def main(argv=None):
     overlap.add_argument("--compare", type=Path, help="Also compare a second verified package")
     overlap.add_argument("--pixels", action="store_true", help="Recompute exact PNG/JPEG pixel identities")
     overlap.add_argument("--workers", type=int, help="Pixel decoding processes (automatic up to 4, use 1 for serial)")
+    prof = sub.add_parser("profile", help="Profile a verified QA or RRG package using zero-leak aggregate statistics")
+    prof.add_argument("package", type=Path)
+    prof.add_argument("--cutoff-len", type=int, default=2048)
+    prof.add_argument("--tokens-per-image", type=int, default=256)
+    prof.add_argument("--near-dup-threshold", type=float, default=0.85)
+    prof_hygiene = prof.add_mutually_exclusive_group()
+    prof_hygiene.add_argument("--include-image-hygiene", dest="include_image_hygiene", action="store_true",
+                              help="Audit 2D PNG/JPEG metadata and quality flags (default: enabled)")
+    prof_hygiene.add_argument("--no-image-hygiene", dest="include_image_hygiene", action="store_false",
+                              help="Skip 2D PNG/JPEG metadata and quality audits")
+    prof.set_defaults(include_image_hygiene=True)
     rrg = sub.add_parser("rrg", help="Audit report-generation datasets and test preprocessing")
     rrg_sub = rrg.add_subparsers(dest="rrg_command", required=True)
     rrg_verify = rrg_sub.add_parser("verify", help="Verify RRG release contents and split integrity")
@@ -504,6 +515,27 @@ def main(argv=None):
                 raise ValueError("Overlap audit failed. Run verify locally on each supported QA or RRG package. "
                                  "Use --pixels only for PNG/JPEG images.") from exc
             code = 2 if result["cross_split_pairs_with_overlap"] else 0
+        elif arguments.command == "profile":
+            import struct
+            import zlib
+            from PIL import Image
+            from .profiling import profile_package
+            try:
+                result = profile_package(
+                    arguments.package,
+                    cutoff_len=arguments.cutoff_len,
+                    tokens_per_image=arguments.tokens_per_image,
+                    near_dup_threshold=arguments.near_dup_threshold,
+                    include_image_hygiene=arguments.include_image_hygiene,
+                )
+            except (
+                ValueError, RuntimeError, OSError, KeyError, TypeError, IndexError,
+                AttributeError, SyntaxError, struct.error, zlib.error,
+                Image.DecompressionBombError,
+            ):
+                # Detailed validation errors can contain source text, names, or paths.
+                raise ValueError("Package profiling failed: check the package path, integrity, and profiling options.") from None
+            code = 0
         elif arguments.command == "rrg":
             if arguments.rrg_command == "verify":
                 from .rrg import verify_report_release
