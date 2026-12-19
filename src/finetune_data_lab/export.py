@@ -1304,7 +1304,11 @@ def _verify_export_cold(output: Path) -> dict:
                         raise ValueError("TRL loader image entry invalid")
                     entry_path = entry.get("path")
                     entry_bytes = entry.get("bytes")
-                    if entry_bytes is not None or not isinstance(entry_path, str):
+                    if entry_bytes is not None:
+                        if entry_path is not None and entry_path != expected_path:
+                            raise ValueError("TRL loader image path mismatch")
+                        needs_decode = True
+                    elif not isinstance(entry_path, str):
                         needs_decode = True
                     else:
                         if entry_path != expected_path:

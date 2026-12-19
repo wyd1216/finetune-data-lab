@@ -93,7 +93,6 @@ def _fetcher(tmp_path: Path, handler, *, limit: int = 100_000, retries: int = 0,
 
 def test_inspection_cache_deduplicates_decodes_across_pipeline(tmp_path, monkeypatch):
     ref = _make_png(tmp_path / "img.png", (12, 34, 56))
-    rec = _make_record("rec-1", ref)
 
     calls = 0
     real_decode = quality_mod.inspect_image_bytes
@@ -184,7 +183,7 @@ def test_inspection_cache_invalidation_validation_copy_eviction_and_nesting(tmp_
 
         # Hash mismatch on miss raises ValueError and must NOT cache.
         p_miss = tmp_path / "miss.png"
-        ref_miss = _make_png(p_miss, (200, 100, 50))
+        _make_png(p_miss, (200, 100, 50))
         with pytest.raises(ValueError, match="image hash mismatch"):
             inspect_image(p_miss, "a" * 64)
         assert key_for(p_miss) not in cache
@@ -506,6 +505,19 @@ def test_verify_export_trl_decodes_each_unique_path_once_and_catches_tampering(t
     assert inline_decoded == [0, 2]
     assert inline_loads == 2
 
+    # Inline bytes paired with a mismatched non-None path must raise ValueError.
+    def inline_mismatched_path_trl(out, rows):
+        ds = real_trl(out, rows)
+        col = ds.data["images"].to_pylist()
+        col[2][0] = {"bytes": img_bytes, "path": str(out / "images/wrong.png")}
+        table = ds.data.set_column(ds.data.schema.get_field_index("images"), "images", pa.array(col, type=ds.data.schema.field("images").type))
+        from datasets import Dataset
+        return Dataset(table, info=ds.info)
+
+    monkeypatch.setattr(export_mod, "_trl_from_rows", inline_mismatched_path_trl)
+    with pytest.raises(ValueError, match="TRL loader image path mismatch"):
+        verify_export(pkg)
+
     # Image count mismatch must raise ValueError.
     def bad_count_trl(out, rows):
         ds = real_trl(out, rows)
@@ -597,6 +609,60 @@ def test_fetcher_retry_after_and_limits_and_jitter(tmp_path, monkeypatch):
     assert 0.0 < sleeps[2] <= 12.5
     assert sleeps[3] == 0.0
     assert 4.0 <= sleeps[4] <= 4.5  # attempt=4 -> base=min(16,4)=4 + bounded jitter <= 0.5
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("9" * 310, 30.0),
+    ("9" * 5000, 30.0),
+    ("0" * 4300 + "5", 5.0),
+    ("0" * 5000, 0.0),
+])
+def test_fetcher_huge_retry_after_clamps_without_crash(tmp_path, raw, expected):
+    assert Fetcher._retry_delay(0, raw) == expected
+
+    for status in (429, 503):
+        get_sleeps: list[float] = []
+        dl_sleeps: list[float] = []
+        get_calls = 0
+        dl_calls = 0
+
+        def get_handler(req):
+            nonlocal get_calls
+            get_calls += 1
+            if get_calls == 1:
+                return httpx.Response(status, headers={"Retry-After": raw})
+            return httpx.Response(200, content=b"ok")
+
+        def dl_handler(req):
+            nonlocal dl_calls
+            dl_calls += 1
+            if dl_calls == 1:
+                return httpx.Response(status, headers={"Retry-After": raw})
+            return httpx.Response(200, content=b"dl")
+
+        with _fetcher(tmp_path / f"get-{status}", get_handler, retries=1, sleep=get_sleeps.append) as client:
+            assert client.get(HF_URL) == b"ok"
+        assert get_sleeps == [expected]
+
+        dest = tmp_path / f"dl-{status}" / "archive.bin"
+        with _fetcher(tmp_path / f"dl-{status}", dl_handler, retries=1, sleep=dl_sleeps.append) as client:
+            assert client.download(ARCHIVE_URL, dest, max_bytes=100) == dest
+        assert dl_sleeps == [expected]
+
+
+@pytest.mark.parametrize("suffix", [".bin", ".json"])
+def test_fetcher_get_rejects_symlinked_cache_entry(tmp_path, suffix):
+    key = hashlib.sha256(HF_URL.encode()).hexdigest()
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    target = tmp_path / f"outside{suffix}"
+    target.write_bytes(b"ok" if suffix == ".bin" else b'{"sha256":"0","bytes":2}')
+    (cache / f"{key}{suffix}").symlink_to(target)
+    other = ".json" if suffix == ".bin" else ".bin"
+    (cache / f"{key}{other}").write_bytes(b'{"sha256":"0","bytes":2}' if other == ".json" else b"ok")
+    with _fetcher(tmp_path, lambda req: pytest.fail("must not hit network")) as client:
+        with pytest.raises(FetchError, match="Invalid source cache receipt"):
+            client.get(HF_URL)
 
 
 def test_fetcher_opt_in_bounded_gzip_and_bomb_rejection(tmp_path):

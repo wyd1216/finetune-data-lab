@@ -456,8 +456,6 @@ def _hf_records(task: TaskSpec, settings: Settings, root: Path, fetcher: Fetcher
                             seen_source_ids.add(source_id)
                             seen_record_ids.add(record_id)
                             try:
-                                if not isinstance(item, dict):
-                                    raise ValueError("Viewer item must be an object")
                                 if item.get("truncated_cells"):
                                     raise FetchError("Viewer row is truncated")
                                 row = item.get("row")

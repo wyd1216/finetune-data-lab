@@ -126,7 +126,10 @@ class Fetcher:
         if isinstance(retry_after, str):
             value = retry_after.strip()
             if value.isascii() and value.isdecimal():
-                return min(float(int(value)), cls.MAX_RETRY_AFTER_SECONDS)
+                stripped = value.lstrip("0") or "0"
+                if len(stripped) > len(str(int(cls.MAX_RETRY_AFTER_SECONDS))):
+                    return cls.MAX_RETRY_AFTER_SECONDS
+                return min(float(int(stripped)), cls.MAX_RETRY_AFTER_SECONDS)
             if value:
                 try:
                     parsed = email.utils.parsedate_to_datetime(value)
@@ -223,6 +226,8 @@ class Fetcher:
         key = hashlib.sha256(url.encode()).hexdigest()
         cached = self.cache_dir / f"{key}.bin"
         sidecar = self.cache_dir / f"{key}.json"
+        if cached.is_symlink() or sidecar.is_symlink():
+            raise FetchError("Invalid source cache receipt")
         if cached.exists() and sidecar.exists():
             try:
                 meta = json.loads(sidecar.read_text())
