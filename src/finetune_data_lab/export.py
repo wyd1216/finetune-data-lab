@@ -20,6 +20,10 @@ from .rrg import REPORT_VERSIONS, XR_SCHEMAS, verify_report_release
 from .source_isolation import verify_collection_groups
 
 SPLITS = ("train", "validation", "test")
+EXPORT_FORMATS = ("jsonl", "parquet-tuned-v1")
+DEFAULT_EXPORT_FORMAT = "jsonl"
+PARQUET_TUNED_ROW_GROUP_SIZE = 50
+PARQUET_TUNED_DATA_PAGE_SIZE = 50 * 1024
 AUDIT_SCHEMA_VERSION = 1
 SOURCE_AUDIT_SCHEMA_VERSION = 1
 CLAIM_AUDIT_SCHEMA_VERSION = 1
@@ -38,7 +42,7 @@ PUBLIC_METADATA_FIELDS = {
     "pmc_pairing_mode", "pmc_required_modalities", "qa_contract", "claim_quality_version", "phase_policy",
     "input_provenance",
     "cohort_contract", "collection_receipt", "generation_contract", "phase_contract",
-    "figure_contract", "figure_policy",
+    "figure_contract", "figure_policy", "export_format",
 }
 PUBLIC_SOURCE_METADATA_FIELDS = {
     "dataset", "dataset_revision", "config", "original_split", "row_index", "image_column", "image_urls",
@@ -663,17 +667,157 @@ def _trl_from_rows(output: Path, rows: list[dict]):
     return Dataset(table, info=DatasetInfo(features=features))
 
 
+def _collect_parquet_leaf_specs(schema) -> list[tuple[str, bool, bool]]:
+    """Return ``(parquet_path, is_binary, is_nested)`` for each leaf column."""
+    import pyarrow as pa
+
+    specs: list[tuple[str, bool, bool]] = []
+
+    def _visit(dtype, prefix: str, nested: bool) -> None:
+        if pa.types.is_struct(dtype):
+            for child in dtype:
+                child_path = f"{prefix}.{child.name}" if prefix else child.name
+                _visit(child.type, child_path, True)
+        elif pa.types.is_list(dtype) or pa.types.is_large_list(dtype):
+            elem_name = dtype.value_field.name
+            _visit(dtype.value_type, f"{prefix}.list.{elem_name}", True)
+        else:
+            is_bin = (
+                pa.types.is_binary(dtype)
+                or pa.types.is_large_binary(dtype)
+                or pa.types.is_fixed_size_binary(dtype)
+            )
+            specs.append((prefix, is_bin, nested))
+
+    for field in schema:
+        _visit(field.type, field.name, False)
+    return specs
+
+
+def _parquet_tuned_writer_options(schema, *, row_count: int, row_group_size: int, data_page_size: int,
+                                  write_page_index: bool) -> dict:
+    """Build pyarrow ParquetWriter options matching the parquet-tuned-v1 profile."""
+    specs = _collect_parquet_leaf_specs(schema)
+    compression = {path: "NONE" if is_bin else "ZSTD" for path, is_bin, _ in specs}
+    use_dictionary = [path for path, is_bin, _ in specs if not is_bin]
+    column_encoding = {path: "PLAIN" for path, is_bin, _ in specs if is_bin}
+    write_statistics = [path for path, is_bin, nested in specs if not is_bin and not nested]
+    options = {
+        "compression": compression,
+        "use_dictionary": use_dictionary,
+        "write_statistics": write_statistics,
+        "data_page_size": data_page_size,
+        "write_page_index": write_page_index,
+        "row_group_size": min(row_count, row_group_size) if row_count > 0 else row_group_size,
+    }
+    if column_encoding:
+        options["column_encoding"] = column_encoding
+    return options
+
+
+def write_parquet_tuned(
+    rows_or_table,
+    path: Path,
+    *,
+    schema=None,
+    row_group_size: int = PARQUET_TUNED_ROW_GROUP_SIZE,
+    data_page_size: int = PARQUET_TUNED_DATA_PAGE_SIZE,
+    write_page_index: bool = True,
+) -> Path:
+    """Atomically write rows or a ``pyarrow.Table`` using the ``parquet-tuned-v1`` profile.
+
+    Text/metadata leaves use ZSTD + dictionary encoding; binary image leaves use
+    uncompressed PLAIN encoding without dictionary or statistics; pages are
+    capped at 50 KiB with page index enabled and row groups of 50 rows.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    if isinstance(row_group_size, bool) or not isinstance(row_group_size, int) or row_group_size < 1:
+        raise ValueError(f"row_group_size must be a positive integer, got {row_group_size!r}")
+    if isinstance(data_page_size, bool) or not isinstance(data_page_size, int) or data_page_size < 1:
+        raise ValueError(f"data_page_size must be a positive integer, got {data_page_size!r}")
+
+    if isinstance(rows_or_table, pa.Table):
+        table = rows_or_table
+    elif isinstance(rows_or_table, list):
+        if schema is not None:
+            table = pa.Table.from_pylist(rows_or_table, schema=schema)
+        else:
+            table = pa.Table.from_pylist(rows_or_table)
+    else:
+        raise TypeError("rows_or_table must be a pyarrow.Table or list[dict]")
+
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    options = _parquet_tuned_writer_options(
+        table.schema,
+        row_count=table.num_rows,
+        row_group_size=row_group_size,
+        data_page_size=data_page_size,
+        write_page_index=write_page_index,
+    )
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        pq.write_table(table, tmp_path, **options)
+        os.replace(tmp_path, destination)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return destination
+
+
+def _parquet_split_schema():
+    import pyarrow as pa
+
+    return pa.schema([
+        ("id", pa.string()),
+        ("split", pa.string()),
+        ("question", pa.string()),
+        ("answer", pa.string()),
+        ("prompt", pa.string()),
+        ("completion", pa.string()),
+        ("images", pa.list_(pa.struct([("bytes", pa.binary()), ("path", pa.string())]))),
+    ])
+
+
+def load_parquet_tuned_dataset(path_or_files, *, split: str = "train"):
+    """Load ``parquet-tuned-v1`` shard(s) via Hugging Face ``datasets`` Parquet loader."""
+    from datasets import load_dataset
+
+    if isinstance(path_or_files, (str, Path)):
+        target = Path(path_or_files)
+        if target.is_dir():
+            data_files = str(_contained(target.resolve(), f"parquet/{split}.parquet"))
+        else:
+            data_files = str(target)
+    else:
+        data_files = [str(p) for p in path_or_files]
+    return load_dataset("parquet", data_files=data_files, split="train")
+
+
+def _validate_export_format(export_format: str) -> str:
+    if export_format not in EXPORT_FORMATS:
+        raise ValueError(f"unsupported export_format: {export_format!r} (expected one of {EXPORT_FORMATS})")
+    return export_format
+
+
 def export_dataset(samples: list[AcceptedSample | SourceSupervisedSample | AcceptedClaimSample], records: list[EvidenceRecord],
-                   output: Path, metadata: dict, audit_records: list[dict] | None = None) -> dict:
+                   output: Path, metadata: dict, audit_records: list[dict] | None = None,
+                   *, export_format: str = DEFAULT_EXPORT_FORMAT) -> dict:
     """Publish a verified dataset and return its manifest."""
-    manifest, _ = publish_dataset(samples, records, output, metadata, audit_records)
+    manifest, _ = publish_dataset(samples, records, output, metadata, audit_records, export_format=export_format)
     return manifest
 
 
 def publish_dataset(samples: list[AcceptedSample | SourceSupervisedSample | AcceptedClaimSample],
                     records: list[EvidenceRecord], output: Path, metadata: dict,
-                    audit_records: list[dict] | None = None) -> tuple[dict, dict]:
+                    audit_records: list[dict] | None = None,
+                    *, export_format: str = DEFAULT_EXPORT_FORMAT) -> tuple[dict, dict]:
     """Return the manifest and verification of the exact staging directory renamed into place."""
+    _validate_export_format(export_format)
     source_mode = metadata.get("supervision_mode") == "source_reference"
     claim_mode = metadata.get("qa_contract") in CLAIM_QUALITY_VERSIONS
     if not claim_mode and ("cohort_contract" in metadata or "generation_contract" in metadata or "phase_contract" in metadata
@@ -831,24 +975,47 @@ def publish_dataset(samples: list[AcceptedSample | SourceSupervisedSample | Acce
         accepted = []
         trl = {split: [] for split in SPLITS}
         factory = {split: [] for split in SPLITS}
+        parquet_rows = {split: [] for split in SPLITS} if export_format == "parquet-tuned-v1" else None
         for sample in sorted(samples, key=lambda item: item.id):
             row = sample.model_dump(mode="json")
             row["images"] = portable_images(sample.images)
             accepted.append(row)
             paths = [image_paths[image.sha256] for image in sample.images]
+            prompt = [{"role": "user", "content": [
+                *[{"type": "image"} for _ in paths], {"type": "text", "text": sample.qa.question}]}]
+            completion = [{"role": "assistant", "content": [{"type": "text", "text": sample.qa.answer}]}]
             trl[sample.split].append({
-                "prompt": [{"role": "user", "content": [
-                    *[{"type": "image"} for _ in paths], {"type": "text", "text": sample.qa.question}]}],
-                "completion": [{"role": "assistant", "content": [{"type": "text", "text": sample.qa.answer}]}],
+                "prompt": prompt,
+                "completion": completion,
                 "images": paths,
             })
             factory[sample.split].append({
                 "conversations": [{"from": "human", "value": "<image>" * len(paths) + sample.qa.question},
                                   {"from": "gpt", "value": sample.qa.answer}], "images": paths,
             })
+            if parquet_rows is not None:
+                parquet_rows[sample.split].append({
+                    "id": sample.id,
+                    "split": sample.split,
+                    "question": sample.qa.question,
+                    "answer": sample.qa.answer,
+                    "prompt": json.dumps(prompt, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    "completion": json.dumps(completion, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    "images": [{"bytes": (stage / p).read_bytes(), "path": p} for p in paths],
+                })
         for split in SPLITS:
             _jsonl(stage / "trl" / f"{split}.jsonl", trl[split])
             _jsonl(stage / "llamafactory" / f"{split}.jsonl", factory[split])
+            if parquet_rows is not None and parquet_rows[split]:
+                write_parquet_tuned(
+                    parquet_rows[split],
+                    stage / "parquet" / f"{split}.parquet",
+                    schema=_parquet_split_schema(),
+                )
+        if parquet_rows is not None:
+            meta["export_format"] = export_format
+        else:
+            meta.pop("export_format", None)
         _json(stage / "dataset_info.json", {f"medical_vqa_{split}": {
             "file_name": f"llamafactory/{split}.jsonl", "formatting": "sharegpt",
             "columns": {"messages": "conversations", "images": "images"},
@@ -1286,6 +1453,58 @@ def verify_export(output: Path) -> dict:
     if counts.keys() != manifest["counts"].keys():
         raise ValueError("manifest count mismatch")
     meta = manifest["metadata"]
+    if "export_format" in meta:
+        declared_format = _validate_export_format(meta["export_format"])
+        if declared_format == "parquet-tuned-v1":
+            import pyarrow.parquet as pq
+
+            for split in SPLITS:
+                samples = sorted((item for item in accepted if item.split == split), key=lambda item: item.id)
+                rel = f"parquet/{split}.parquet"
+                if not samples:
+                    if rel in artifacts:
+                        raise ValueError(f"unexpected empty parquet shard: {rel}")
+                    continue
+                if rel not in artifacts:
+                    raise ValueError(f"missing parquet-tuned-v1 shard: {rel}")
+                table = pq.read_table(actual[rel])
+                if table.num_rows != len(samples):
+                    raise ValueError(f"parquet row count mismatch: {split}")
+                if table["id"].to_pylist() != [sample.id for sample in samples]:
+                    raise ValueError(f"parquet row order/id mismatch: {split}")
+                if any(value != split for value in table["split"].to_pylist()):
+                    raise ValueError(f"parquet split value mismatch: {split}")
+                pq_questions = table["question"].to_pylist()
+                pq_answers = table["answer"].to_pylist()
+                pq_prompts = table["prompt"].to_pylist()
+                pq_completions = table["completion"].to_pylist()
+                pq_images = table["images"].to_pylist()
+                for sample, q_val, a_val, p_val, c_val, row_imgs in zip(
+                    samples, pq_questions, pq_answers, pq_prompts, pq_completions, pq_images, strict=True
+                ):
+                    paths = [image_ref.path for image_ref in sample.images]
+                    expected_prompt = json.dumps(
+                        [{"role": "user", "content": [*[{"type": "image"} for _ in paths],
+                                                      {"type": "text", "text": sample.qa.question}]}],
+                        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                    )
+                    expected_completion = json.dumps(
+                        [{"role": "assistant", "content": [{"type": "text", "text": sample.qa.answer}]}],
+                        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                    )
+                    if (q_val != sample.qa.question or a_val != sample.qa.answer
+                            or p_val != expected_prompt or c_val != expected_completion):
+                        raise ValueError(f"parquet text/message mismatch: {sample.id}")
+                    if len(row_imgs) != len(sample.images):
+                        raise ValueError(f"parquet image count mismatch: {sample.id}")
+                    for image_ref, item in zip(sample.images, row_imgs, strict=True):
+                        expected_bytes = _contained(output, image_ref.path).read_bytes()
+                        if item["path"] != image_ref.path or item["bytes"] != expected_bytes:
+                            raise ValueError(f"parquet inline image mismatch: {sample.id}")
+        elif any(rel.startswith("parquet/") for rel in artifacts):
+            raise ValueError("parquet shards require export_format='parquet-tuned-v1'")
+    elif any(rel.startswith("parquet/") for rel in artifacts):
+        raise ValueError("parquet shards require export_format='parquet-tuned-v1'")
     report = json.loads((output / "report.json").read_text(encoding="utf-8"))
     if (not isinstance(report, dict) or _canonical_sha(report.get("metadata")) != _canonical_sha(meta)
             or report.get("counts") != counts):

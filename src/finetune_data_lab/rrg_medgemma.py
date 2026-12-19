@@ -21,16 +21,21 @@ def axial_indices(depth, count):
 
 
 def phase_images(path, count):
-    import nibabel as nib
     import numpy as np
     from PIL import Image
 
-    original = nib.load(str(path))
-    require(len(original.shape) == 3 and all(n > 1 for n in original.shape), "Expected a three-dimensional CT")
-    require(np.isfinite(original.affine).all() and np.linalg.matrix_rank(original.affine[:3, :3]) == 3,
+    from .nifti_safe import load_nifti_safe
+
+    data, _header, canonical_affine, info = load_nifti_safe(
+        path,
+        canonical=True,
+        as_dtype=np.float32,
+    )
+    native_shape = info["native_shape"]
+    native_affine = info["native_affine"]
+    require(len(native_shape) == 3 and all(n > 1 for n in native_shape), "Expected a three-dimensional CT")
+    require(np.isfinite(native_affine).all() and np.linalg.matrix_rank(native_affine[:3, :3]) == 3,
             "CT geometry is invalid")
-    canonical = nib.as_closest_canonical(original)
-    data = canonical.get_fdata(dtype=np.float32, caching="unchanged")
     images, evidence = [], []
     for index in axial_indices(data.shape[2], count):
         # RAS X increases rightward; reverse X and Y for an axial radiological display.
@@ -41,7 +46,7 @@ def phase_images(path, count):
         image = Image.fromarray(np.stack(channels, axis=-1))
         images.append(image)
         evidence.append({"canonical_z": index, "pixel_sha256": hashlib.sha256(image.tobytes()).hexdigest()})
-    return images, {"canonical_shape_xyz": list(data.shape), "canonical_affine": canonical.affine.tolist(),
+    return images, {"canonical_shape_xyz": list(data.shape), "canonical_affine": canonical_affine.tolist(),
                     "views": evidence}
 
 
