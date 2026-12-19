@@ -336,7 +336,7 @@ def near_duplicate_qa(
     # |A| - ceil(t * |A|) + 1 elements of A AND within the matching prefix of B.
     inverted_index: dict[int, list[int]] = defaultdict(list)
     near_dup_cross_pairs = 0
-    tolerance = 1e-12
+    tolerance = min(1e-12, threshold * 0.5)
 
     for idx in order:
         tokens = shingles_list[idx]
@@ -489,7 +489,7 @@ def _parse_tiff_tag_names(tiff_data: bytes) -> tuple[set[str], str]:
         if next_ifd != 0:
             if 8 <= next_ifd < len(tiff_data) and next_ifd not in visited:
                 queue.append((next_ifd, "IFD"))
-            elif next_ifd not in visited:
+            else:
                 malformed = True
 
     if queue:
@@ -514,12 +514,12 @@ def _xml_local_name(raw_name: bytes) -> str | None:
     return candidate if _SAFE_XML_LOCAL_NAME.fullmatch(candidate) else None
 
 
-def _scan_xmp_names(xmp_bytes: bytes) -> tuple[set[str], set[str], bool, bool]:
+def _scan_xmp_names(xmp_bytes: bytes) -> tuple[set[str], set[str], bool, bool, bool]:
     """Scan XMP bytes without Expat/XML decoding for element and attribute local names only."""
     if len(xmp_bytes) > _MAX_XMP_BYTES:
-        return set(), set(), bool(_DTD_OR_ENTITY_RE.search(xmp_bytes[:_MAX_XMP_BYTES])), True
+        return set(), set(), bool(_DTD_OR_ENTITY_RE.search(xmp_bytes[:_MAX_XMP_BYTES])), True, False
     if _DTD_OR_ENTITY_RE.search(xmp_bytes):
-        return set(), set(), True, False
+        return set(), set(), True, False, False
 
     elements: set[str] = set()
     attributes: set[str] = set()
@@ -527,6 +527,7 @@ def _scan_xmp_names(xmp_bytes: bytes) -> tuple[set[str], set[str], bool, bool]:
     pos = 0
     size = len(xmp_bytes)
     truncated = False
+    malformed = False
 
     while pos < size:
         lt = xmp_bytes.find(b"<", pos)
@@ -607,16 +608,29 @@ def _scan_xmp_names(xmp_bytes: bytes) -> tuple[set[str], set[str], bool, bool]:
                     quote = xmp_bytes[cursor]
                     end_quote = xmp_bytes.find(bytes([quote]), cursor + 1)
                     if end_quote < 0:
+                        malformed = True
                         cursor = size
                         break
                     cursor = end_quote + 1
+                else:
+                    # Malformed unquoted value: consume through whitespace or tag close
+                    # so embedded '=' characters cannot be misparsed as attribute names.
+                    malformed = True
+                    while cursor < size and xmp_bytes[cursor] not in b" \t\r\n>":
+                        if (
+                            xmp_bytes[cursor] == ord("/")
+                            and cursor + 1 < size
+                            and xmp_bytes[cursor + 1] == ord(">")
+                        ):
+                            break
+                        cursor += 1
             elif cursor == attr_start:
                 cursor += 1
         pos = cursor
         if truncated:
             break
 
-    return elements, attributes, False, truncated
+    return elements, attributes, False, truncated, malformed
 
 
 def _parse_iptc_tag_names(app13_data: bytes) -> tuple[set[str], str]:
@@ -690,6 +704,7 @@ def _empty_metadata_summary() -> dict[str, Any]:
         "xmp_has_dtd_or_entity": False,
         "xmp_has_extension": False,
         "xmp_truncated_scan": False,
+        "xmp_malformed": False,
         "iptc_count": 0,
         "iptc_bytes": 0,
         "iptc_tags": set(),
@@ -760,13 +775,14 @@ def _parse_jpeg_metadata(data: bytes) -> dict[str, Any]:
                 meta["exif_tags"].update(tags)
                 meta["exif_status"] = _merge_status(meta["exif_status"], status)
             elif payload.startswith(_XMP_PREFIX):
-                els, attrs, has_dtd, truncated = _scan_xmp_names(payload[len(_XMP_PREFIX) :])
+                els, attrs, has_dtd, truncated, xmp_malformed = _scan_xmp_names(payload[len(_XMP_PREFIX) :])
                 meta["xmp_count"] += 1
                 meta["xmp_bytes"] += len(payload)
                 meta["xmp_elements"].update(els)
                 meta["xmp_attributes"].update(attrs)
                 meta["xmp_has_dtd_or_entity"] = meta["xmp_has_dtd_or_entity"] or has_dtd
                 meta["xmp_truncated_scan"] = meta["xmp_truncated_scan"] or truncated
+                meta["xmp_malformed"] = meta["xmp_malformed"] or xmp_malformed
             elif payload.startswith(_XMP_EXT_PREFIX):
                 meta["xmp_count"] += 1
                 meta["xmp_bytes"] += len(payload)
@@ -787,7 +803,7 @@ def _parse_jpeg_metadata(data: bytes) -> dict[str, Any]:
         elif marker == 0xFE:
             meta["com_count"] += 1
             meta["com_bytes"] += len(payload)
-        elif marker == 0xE2:
+        elif marker == 0xE2 and payload.startswith(b"ICC_PROFILE\x00"):
             meta["icc_count"] += 1
             meta["icc_bytes"] += len(payload)
         elif marker == 0xE0 and payload.startswith((b"JFIF\x00", b"JFXX\x00")):
@@ -920,6 +936,7 @@ def _finalize_metadata(meta: dict[str, Any]) -> dict[str, Any]:
             "has_dtd_or_entity": meta["xmp_has_dtd_or_entity"],
             "has_extension": meta["xmp_has_extension"],
             "truncated_scan": meta["xmp_truncated_scan"],
+            "malformed": meta["xmp_malformed"],
         },
         "iptc": {
             "present": meta["iptc_count"] > 0,
@@ -958,7 +975,7 @@ def _finalize_metadata(meta: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _decode_strict(data: bytes) -> tuple[str, str, int, int, Image.Image, bool]:
+def _decode_strict(data: bytes) -> tuple[str, str, int, int, Image.Image, bool, bool]:
     """Decode PNG/JPEG strictly under the shared process lock with bomb guards."""
     with _IMAGE_DECODE_LOCK:
         previous_truncated = ImageFile.LOAD_TRUNCATED_IMAGES
@@ -968,6 +985,7 @@ def _decode_strict(data: bytes) -> tuple[str, str, int, int, Image.Image, bool]:
             Image.MAX_IMAGE_PIXELS = _MAX_IMAGE_PIXELS_FALLBACK
         try:
             with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", category=UserWarning, module=r"^PIL\.")
                 warnings.simplefilter("error", Image.DecompressionBombWarning)
                 try:
                     with Image.open(io.BytesIO(data)) as image:
@@ -981,14 +999,23 @@ def _decode_strict(data: bytes) -> tuple[str, str, int, int, Image.Image, bool]:
                         fmt = image.format
                         orig_mode = image.mode
                         orig_w, orig_h = image.size
-                        orientation = image.getexif().get(274, 1)
-                        orientation_applied = orientation in {2, 3, 4, 5, 6, 7, 8}
-                        transposed = ImageOps.exif_transpose(image)
+                        orientation_applied = False
+                        exif_error = False
+                        transposed = image
+                        try:
+                            orientation = image.getexif().get(274, 1)
+                            if orientation in {2, 3, 4, 5, 6, 7, 8}:
+                                transposed = ImageOps.exif_transpose(image)
+                                orientation_applied = True
+                        except (SyntaxError, ValueError, OSError, struct.error):
+                            orientation_applied = False
+                            exif_error = True
+                            transposed = image
                         # Copy into a detached Image before exiting the context manager.
                         detached = transposed.copy()
                         if "transparency" in image.info and "transparency" not in detached.info:
                             detached.info["transparency"] = image.info["transparency"]
-                        return fmt, orig_mode, orig_w, orig_h, detached, orientation_applied
+                        return fmt, orig_mode, orig_w, orig_h, detached, orientation_applied, exif_error
                 except Image.DecompressionBombWarning as exc:
                     raise Image.DecompressionBombError("image exceeds pixel limit") from exc
         finally:
@@ -1003,8 +1030,9 @@ def _image_metrics(image: Image.Image) -> tuple[int, bool, float]:
         arr = np.asarray(image, dtype=np.float64) * 255.0
         return 1, False, float(np.std(arr))
     if mode == "L":
+        has_alpha = image.info.get("transparency") is not None
         arr = np.asarray(image, dtype=np.float64)
-        return 8, False, float(np.std(arr))
+        return 8, has_alpha, float(np.std(arr))
     if mode == "LA":
         arr = np.asarray(image, dtype=np.float64)[..., 0]
         return 8, True, float(np.std(arr))
@@ -1012,13 +1040,14 @@ def _image_metrics(image: Image.Image) -> tuple[int, bool, float]:
         arr = np.asarray(image, dtype=np.float64) / 257.0
         return 16, False, float(np.std(arr))
     if mode == "RGB":
+        has_alpha = image.info.get("transparency") is not None
         arr = np.asarray(image, dtype=np.float64)
-        return 8, False, float(np.std(arr))
+        return 8, has_alpha, float(np.std(arr))
     if mode == "RGBA":
         arr = np.asarray(image, dtype=np.float64)[..., :3]
         return 8, True, float(np.std(arr))
     if mode == "P":
-        has_alpha = "transparency" in image.info
+        has_alpha = image.info.get("transparency") is not None
         converted = image.convert("RGBA" if has_alpha else "RGB")
         arr = np.asarray(converted, dtype=np.float64)
         if has_alpha:
@@ -1056,7 +1085,9 @@ def audit_image_hygiene(
         raise ValueError("unsupported image format: expected PNG or JPEG")
 
     meta = _finalize_metadata(raw_meta)
-    fmt, orig_mode, orig_w, orig_h, transposed, orientation_applied = _decode_strict(data)
+    fmt, orig_mode, orig_w, orig_h, transposed, orientation_applied, exif_error = _decode_strict(data)
+    if exif_error:
+        meta["exif"]["parse_status"] = "malformed"
     try:
         oriented_w, oriented_h = transposed.size
         bit_depth, has_alpha, pixel_std = _image_metrics(transposed)
@@ -1097,7 +1128,11 @@ def strip_image_metadata(
     *,
     output_format: str | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Return metadata-free training-view image bytes without modifying source bytes or disk."""
+    """Return metadata-free training-view image bytes without modifying source bytes or disk.
+
+    Mode ``CMYK`` is rejected explicitly for both output formats because Pillow emits an
+    ``APP14`` Adobe marker on ``CMYK`` JPEG saves and cannot write ``CMYK`` directly as PNG.
+    """
     before = audit_image_hygiene(raw)
     if output_format is None:
         target_format = before["format"]
@@ -1107,14 +1142,24 @@ def strip_image_metadata(
         raise ValueError("output_format must be None, 'PNG', or 'JPEG'")
 
     data = bytes(raw)
-    _, orig_mode, _, _, transposed, orientation_applied = _decode_strict(data)
+    _, orig_mode, _, _, transposed, orientation_applied, exif_error = _decode_strict(data)
     try:
+        if exif_error:
+            raise ValueError("Malformed image EXIF metadata; cannot safely determine orientation.") from None
+        if target_format == "JPEG" and orig_mode == "CMYK":
+            raise ValueError("Image mode 'CMYK' is not supported for metadata-stripped JPEG export.")
+        if target_format == "PNG" and (orig_mode == "CMYK" or transposed.mode == "CMYK"):
+            raise ValueError("Image mode 'CMYK' cannot be written directly as PNG.")
         if target_format == "JPEG" and orig_mode in _JPEG_INCOMPATIBLE_MODES:
             raise ValueError(f"image mode {orig_mode} is incompatible with JPEG output")
         if target_format == "JPEG" and transposed.mode not in {"L", "RGB"}:
             raise ValueError(f"image mode {transposed.mode} is incompatible with JPEG output")
         if target_format == "PNG" and transposed.mode == "P":
-            working = transposed.convert("RGBA" if "transparency" in transposed.info else "RGB")
+            working = transposed.convert("RGBA" if transposed.info.get("transparency") is not None else "RGB")
+        elif target_format == "PNG" and transposed.mode == "L" and transposed.info.get("transparency") is not None:
+            working = transposed.convert("LA")
+        elif target_format == "PNG" and transposed.mode == "RGB" and transposed.info.get("transparency") is not None:
+            working = transposed.convert("RGBA")
         elif target_format == "PNG" and transposed.mode in {"I;16B", "I;16L"}:
             working = transposed.convert("I;16")
         else:

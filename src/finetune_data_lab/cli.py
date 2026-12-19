@@ -516,6 +516,9 @@ def main(argv=None):
                                  "Use --pixels only for PNG/JPEG images.") from exc
             code = 2 if result["cross_split_pairs_with_overlap"] else 0
         elif arguments.command == "profile":
+            import struct
+            import zlib
+            from PIL import Image
             from .profiling import profile_package
             try:
                 result = profile_package(
@@ -525,9 +528,13 @@ def main(argv=None):
                     near_dup_threshold=arguments.near_dup_threshold,
                     include_image_hygiene=arguments.include_image_hygiene,
                 )
-            except (ValueError, RuntimeError, OSError, KeyError, TypeError, IndexError, AttributeError) as exc:
+            except (
+                ValueError, RuntimeError, OSError, KeyError, TypeError, IndexError,
+                AttributeError, SyntaxError, struct.error, zlib.error,
+                Image.DecompressionBombError,
+            ):
                 # Detailed validation errors can contain source text, names, or paths.
-                raise ValueError("Package profiling failed: check the package path, integrity, and profiling options.") from exc
+                raise ValueError("Package profiling failed: check the package path, integrity, and profiling options.") from None
             code = 0
         elif arguments.command == "rrg":
             if arguments.rrg_command == "verify":

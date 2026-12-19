@@ -6,6 +6,7 @@ import io
 import json
 import math
 import struct
+import warnings
 import zlib
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import test_quality_export as fixtures
 from finetune_data_lab.cli import main
 from finetune_data_lab.export import export_dataset
 from finetune_data_lab.hygiene import (
+    _scan_xmp_names,
     _shingle_hashes,
     _simhash64,
     audit_image_hygiene,
@@ -26,7 +28,12 @@ from finetune_data_lab.hygiene import (
 )
 from finetune_data_lab.mixing import mix_sources
 from finetune_data_lab.models import EvidenceRecord, ImageRef
-from finetune_data_lab.profiling import HEURISTIC_TOKEN_METHOD, estimate_tokens_heuristic, profile_package
+from finetune_data_lab.profiling import (
+    HEURISTIC_TOKEN_METHOD,
+    _iter_profile_rows,
+    estimate_tokens_heuristic,
+    profile_package,
+)
 from finetune_data_lab.quality import group_and_split
 from finetune_data_lab.rrg import file_sha, jsonl
 from finetune_data_lab.storage import write_json
@@ -824,3 +831,233 @@ def test_profile_skips_3d_nifti_volumes(tmp_path):
     assert report["distributions"]["modalities"]["counts"] == {"ct": 1}
     assert "SYNTH:p1" not in json.dumps(report)
     assert vol.name not in json.dumps(report)
+
+
+# ---------------------------------------------------------------------------
+# Iteration 2 regression tests
+# ---------------------------------------------------------------------------
+
+def _make_xr_dev_package(root: Path, image_bytes: bytes, *, filename: str = "img.png") -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / filename).write_bytes(image_bytes)
+    row = {
+        "split": "validation",
+        "patient_id": "SYNTH:p1",
+        "sample_id": "exam-1",
+        "images": [filename],
+        "findings": "Synthetic finding text.",
+        "impression": "Synthetic impression text.",
+    }
+    (root / "validation.jsonl").write_text(jsonl([row]))
+    summary = {"scope": "evaluation_only", "splits": {"train": 0, "validation": 1, "test": 0}}
+    write_json(root / "summary.json", summary)
+    files = {p.name: file_sha(p) for p in root.iterdir() if p.is_file()}
+    write_json(root / "manifest.json", {"version": "bone-xr-public-development-v1", "files": files})
+    write_json(root.with_suffix(".validation.json"), summary | {"manifest_sha256": file_sha(root / "manifest.json")})
+    return root
+
+
+def _craft_bomb_png(width: int = 20000, height: int = 20000) -> bytes:
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b"\x00" * 16)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
+
+
+def test_cli_profile_sanitizes_decompression_bomb_and_parser_errors(tmp_path, monkeypatch, capsys):
+    # 1. Un-monkeypatched 20000x20000 PNG decompression bomb inside verified RRG release.
+    bomb_pkg = _make_xr_dev_package(tmp_path / "CANARY_BOMB_DIR", _craft_bomb_png())
+    capsys.readouterr()
+    assert main(["profile", str(bomb_pkg)]) == 1
+    bomb_io = capsys.readouterr()
+    assert not bomb_io.out
+    assert json.loads(bomb_io.err)["status"] == "failed"
+    assert "CANARY_BOMB_DIR" not in bomb_io.err and str(tmp_path) not in bomb_io.err
+
+    # 2. QA package under lowered Image.MAX_IMAGE_PIXELS.
+    valid_pkg = _make_xr_dev_package(tmp_path / "CANARY_LOW_MAX", _encode(_textured_rgb(64, 64), "PNG"))
+    capsys.readouterr()
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    assert main(["profile", str(valid_pkg)]) == 1
+    low_io = capsys.readouterr()
+    assert not low_io.out
+    assert json.loads(low_io.err)["status"] == "failed"
+    assert "CANARY_LOW_MAX" not in low_io.err and str(tmp_path) not in low_io.err
+    monkeypatch.undo()
+
+    # 3. SyntaxError, struct.error, and zlib.error are sanitized with no __cause__ leak.
+    for exc in (
+        SyntaxError("header b'XXCANARY' not valid"),
+        struct.error("CANARY_STRUCT_ERR"),
+        zlib.error("CANARY_ZLIB_ERR"),
+    ):
+        def _boom(*args, _exc=exc, **kwargs):
+            raise _exc
+
+        monkeypatch.setattr("finetune_data_lab.profiling.profile_package", _boom)
+        capsys.readouterr()
+        assert main(["profile", str(valid_pkg)]) == 1
+        err_io = capsys.readouterr()
+        assert not err_io.out
+        payload = json.loads(err_io.err)
+        assert payload["status"] == "failed"
+        assert "CANARY" not in err_io.err and str(tmp_path) not in err_io.err
+
+
+def test_malformed_png_exif_and_corrupt_exif_warning_suppressed(tmp_path, capsys):
+    base_png = _encode(_textured_rgb(64, 64), "PNG")
+    for bad_payload in (b"II", b"XXCANARY", b"II*\x00\x08\x00\x00\x00\xff\xff\x00\x00\x00\x00\x00\x00"):
+        raw = _inject_png_chunks(base_png, [(b"eXIf", bad_payload)])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            audit = audit_image_hygiene(raw)
+        assert not [w for w in caught if issubclass(w.category, UserWarning)]
+        assert audit["exif"]["parse_status"] == "malformed"
+        assert audit["orientation_applied"] is False
+        assert "XXCANARY" not in json.dumps(audit)
+        if bad_payload in (b"II", b"XXCANARY"):
+            with pytest.raises(ValueError, match="Malformed image EXIF metadata") as exc_info:
+                strip_image_metadata(raw)
+            assert "XXCANARY" not in str(exc_info.value)
+            assert exc_info.value.__cause__ is None
+
+    # End-to-end RRG CLI profile handles malformed eXIf cleanly with empty stderr.
+    pkg = _make_xr_dev_package(tmp_path / "exif_bad_pkg", _inject_png_chunks(base_png, [(b"eXIf", b"XXCANARY")]))
+    capsys.readouterr()
+    assert main(["profile", str(pkg)]) == 0
+    io_out = capsys.readouterr()
+    assert io_out.err == ""
+    assert "XXCANARY" not in io_out.out
+    assert json.loads(io_out.out)["image_hygiene"]["metadata_hit_count"] == 1
+
+
+def test_xmp_unquoted_attribute_no_leak_direct_and_cli(tmp_path, capsys):
+    xmp_unquoted = b'<rdf:Description a=CANARY_XMP_UNQUOTED=1 badattr=CANARY_EQ=secret ok="VAL"/>'
+    els, attrs, has_dtd, trunc, malformed = _scan_xmp_names(xmp_unquoted)
+    assert els == {"Description"}
+    assert attrs == {"a", "badattr", "ok"}
+    assert has_dtd is False and trunc is False and malformed is True
+
+    _, _, _, _, unclosed_malformed = _scan_xmp_names(b'<rdf:Description ok="UNCLOSED_CANARY')
+    assert unclosed_malformed is True
+
+    base_jpg = _encode(_textured_rgb(64, 64), "JPEG")
+    jpg = _inject_jpeg_segments(
+        base_jpg,
+        [(0xE1, b"http://ns.adobe.com/xap/1.0/\x00" + b"<rdf:Description a=CANARY_XMP_CLI=1/>")],
+    )
+    audit = audit_image_hygiene(jpg)
+    assert audit["xmp"]["malformed"] is True
+    assert "CANARY_XMP_CLI" not in json.dumps(audit)
+
+    pkg = _make_xr_dev_package(tmp_path / "xmp_unquoted_pkg", jpg, filename="sample.jpg")
+    capsys.readouterr()
+    assert main(["profile", str(pkg)]) == 0
+    out_raw = capsys.readouterr().out
+    assert "CANARY_XMP_CLI" not in out_raw
+    assert json.loads(out_raw)["image_hygiene"]["metadata_tag_name_counts"]["xmp_attributes"] == {"a": 1}
+
+
+def test_strip_cmyk_jpeg_raises_clean_value_error():
+    cmyk_jpg = _encode(Image.new("CMYK", (64, 64), (10, 20, 30, 40)), "JPEG")
+    for fmt in (None, "JPEG", "PNG"):
+        with pytest.raises(ValueError, match="CMYK"):
+            strip_image_metadata(cmyk_jpg, output_format=fmt)
+
+
+def test_hygiene_hardening_tolerance_app2_tiff_cycle_and_png_trns():
+    # Jaccard threshold <= 1e-12 must not match disjoint pairs.
+    disjoint = near_duplicate_qa([("alpha beta gamma", "one"), ("zzzzz yyyyy xxxxx", "two")], jaccard_threshold=1e-13)
+    assert disjoint["near_duplicate_cross_exact_pairs"] == 0
+
+    # Non-ICC APP2 (MPF\x00) is other_app; real ICC_PROFILE\x00 APP2 is icc.
+    base_jpg = _encode(_textured_rgb(64, 64), "JPEG")
+    mpf_audit = audit_image_hygiene(_inject_jpeg_segments(base_jpg, [(0xE2, b"MPF\x001234")]))
+    assert "other_app" in mpf_audit["categories"] and "icc" not in mpf_audit["categories"]
+    icc_audit = audit_image_hygiene(_inject_jpeg_segments(base_jpg, [(0xE2, b"ICC_PROFILE\x00\x01\x01")]))
+    assert "icc" in icc_audit["categories"] and "other_app" not in icc_audit["categories"]
+
+    # TIFF next_ifd cycle reports malformed consistently with sub-IFD cycles.
+    cyclic_tiff = _build_tiff_exif("<", artist_secret="SAFE_CYCLE", cycle=True)
+    cyc_audit = audit_image_hygiene(_inject_jpeg_segments(base_jpg, [(0xE1, b"Exif\x00\x00" + cyclic_tiff)]))
+    assert cyc_audit["exif"]["parse_status"] == "malformed"
+
+    # PNG L and RGB with tRNS report has_alpha=True and preserve transparency on strip.
+    for mode, color, trns, expected_mode in (
+        ("L", 50, 100, "LA"),
+        ("RGB", (50, 60, 70), (10, 20, 30), "RGBA"),
+    ):
+        img = Image.new(mode, (64, 64), color)
+        img.paste(trns, (0, 0, 16, 16))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", transparency=trns)
+        raw_trns = buf.getvalue()
+        before = audit_image_hygiene(raw_trns)
+        assert before["has_alpha"] is True
+        clean, receipt = strip_image_metadata(raw_trns, output_format="PNG")
+        assert receipt["mode"] == expected_mode
+        assert audit_image_hygiene(clean)["has_alpha"] is True
+        cleaned_img = Image.open(io.BytesIO(clean))
+        alpha = cleaned_img.getpixel((0, 0))[-1]
+        opaque = cleaned_img.getpixel((32, 32))[-1]
+        assert alpha == 0 and opaque == 255
+
+
+def test_mixing_overflow_key_collision_bad_sha_and_huge_total():
+    rows = [
+        {"id": "1", "source": "a", "split": "train", "images": ["img/1.png"]},
+        {"id": "2", "source": "b", "split": "train", "images": ["img/2.png"]},
+    ]
+    sel, rcpt = mix_sources(rows, weights={"a": 1e308, "b": 1e308}, total_samples=4, seed=42)
+    assert len(sel) == 4 and rcpt["total_rows"] == 4
+    assert rcpt["per_source"]["a"]["sampled_count"] == 2
+    assert rcpt["per_source"]["b"]["sampled_count"] == 2
+
+    twenty_rows = [{"id": str(i), "source": f"s{i:02d}", "split": "train", "images": []} for i in range(20)]
+    twenty_weights = {f"s{i:02d}": 1e307 for i in range(20)}
+    sel20, rcpt20 = mix_sources(twenty_rows, weights=twenty_weights, total_samples=20, seed=1)
+    assert len(sel20) == 20 and rcpt20["total_rows"] == 20
+    assert all(info["sampled_count"] == 1 for info in rcpt20["per_source"].values())
+
+    with pytest.raises(ValueError, match="duplicate"):
+        mix_sources(rows, weights={"a": 1.0, " a ": 0.0, "b": 1.0}, total_samples=4)
+
+    for bad_sha in ("", 123, "NOT_A_VALID_SHA256", " " + "a" * 64, "a" * 64 + " ", "a" * 63):
+        bad_rows = [{"id": "1", "source": "a", "split": "train", "images": [{"path": "x.png", "sha256": bad_sha}]}]
+        with pytest.raises(ValueError, match="invalid image reference mapping"):
+            mix_sources(bad_rows, temperature=1.0)
+
+    # None sha256 still falls back to path cleanly.
+    none_sha_rows = [{"id": "1", "source": "a", "split": "train", "images": [{"path": "x.png", "sha256": None}]}]
+    _, ok_rcpt = mix_sources(none_sha_rows, temperature=1.0)
+    assert ok_rcpt["unique_source_images"] == 1
+
+    with pytest.raises(ValueError, match="allow_oversample"):
+        mix_sources(rows, temperature=1.0, total_samples=10**309, allow_oversample=False)
+    with pytest.raises(ValueError, match="too large"):
+        mix_sources(rows, temperature=1.0, total_samples=10**309, allow_oversample=True)
+
+
+def test_profiling_iter_rows_xr_schema_branch(tmp_path):
+    root = tmp_path / "xr-v2-fixture"
+    root.mkdir()
+    row = {
+        "split": "train",
+        "images": ["img.png"],
+        "instruction": "Describe the radiograph.",
+        "report": "Findings: Synthetic.\nImpression: Normal.",
+        "labels": ["normal"],
+        "modality": "radiograph",
+    }
+    (root / "accepted.jsonl").write_text(jsonl([row]))
+    manifest = {"schema_version": "btxrd-xr-rrg-v2", "files": {"img.png": "0" * 64}}
+    extracted = list(_iter_profile_rows(root, manifest))
+    assert len(extracted) == 1
+    split, source, modality, labels, images, question, answer, _ = extracted[0]
+    assert split == "train"
+    assert source == "btxrd-xr-rrg-v2"
+    assert modality == "radiograph"
+    assert labels == ["normal"]
+    assert images == ["img.png"]
+    assert question == "Describe the radiograph."
+    assert answer == "Findings: Synthetic.\nImpression: Normal."
+

@@ -23,8 +23,10 @@ def _row_image_ids(row: Mapping[str, Any], image_key: str) -> list[str]:
         if isinstance(item, str) and item.strip():
             identities.append(f"path:{item.strip()}")
         elif isinstance(item, Mapping):
-            sha = item.get("sha256")
-            if isinstance(sha, str) and _SHA256_RE.fullmatch(sha.lower()):
+            if "sha256" in item and item["sha256"] is not None:
+                sha = item["sha256"]
+                if not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha.lower()):
+                    raise ValueError("invalid image reference mapping")
                 identities.append(f"sha256:{sha.lower()}")
             elif isinstance(item.get("path"), str) and item["path"].strip():
                 identities.append(f"path:{item['path'].strip()}")
@@ -114,12 +116,15 @@ def mix_sources(
         for key, value in weights.items():
             if not isinstance(key, str) or not key.strip():
                 raise ValueError("weight keys must be non-empty strings")
+            stripped_key = key.strip()
+            if stripped_key in parsed_weights:
+                raise ValueError("weights contains duplicate normalized source keys.")
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError("weight values must be finite non-negative numbers")
             val = float(value)
             if not math.isfinite(val) or val < 0.0:
                 raise ValueError("weight values must be finite non-negative numbers")
-            parsed_weights[key.strip()] = val
+            parsed_weights[stripped_key] = val
         if set(parsed_weights.keys()) != set(sources):
             raise ValueError("weights keys must exactly match sources present in rows")
         if not sources:
@@ -139,10 +144,14 @@ def mix_sources(
                 "oversampled": False,
                 "per_source": {},
             }
-        weight_sum = sum(parsed_weights.values())
-        if weight_sum <= 0.0:
+        max_weight = max(parsed_weights.values())
+        if max_weight <= 0.0:
             raise ValueError("weights must have a positive sum")
-        probs = {s: parsed_weights[s] / weight_sum for s in sources}
+        scaled_weights = {s: parsed_weights[s] / max_weight for s in sources}
+        weight_sum = math.fsum(scaled_weights.values())
+        if not math.isfinite(weight_sum) or weight_sum <= 0.0:
+            raise ValueError("weights must have a positive finite sum")
+        probs = {s: scaled_weights[s] / weight_sum for s in sources}
     else:
         if not sources:
             if target_total != 0:
@@ -166,8 +175,16 @@ def mix_sources(
         total_scaled = sum(scaled.values())
         probs = {s: scaled[s] / total_scaled for s in sources}
 
+    if not allow_oversample and target_total > raw_total:
+        raise ValueError("requested quota exceeds raw source count with allow_oversample=False")
+
     # Largest-remainder (Hamilton) allocation guarantees exact sum == target_total.
-    raw_quotas = {s: probs[s] * target_total for s in sources}
+    try:
+        raw_quotas = {s: probs[s] * target_total for s in sources}
+    except OverflowError as exc:
+        raise ValueError("total_samples is too large for floating-point quota allocation") from exc
+    if any(not math.isfinite(val) for val in raw_quotas.values()):
+        raise ValueError("total_samples is too large for floating-point quota allocation")
     quotas = {s: math.floor(raw_quotas[s]) for s in sources}
     remaining = target_total - sum(quotas.values())
     if remaining > 0:
