@@ -399,18 +399,33 @@ def _hf_records(task: TaskSpec, settings: Settings, root: Path, fetcher: Fetcher
                     continue
                 license_name = ",".join(licenses)
                 splits = _object(fetcher.json(VIEWER + "/splits?" + urlencode({"dataset": dataset}))).get("splits", [])
-                if not splits:
+                if not isinstance(splits, list) or not splits:
                     _issue(issues, "huggingface", dataset, "unsupported_structure", "Dataset viewer has no supported splits")
                     continue
                 remaining = settings.sources.hf_max_rows_per_dataset
+                seen_splits: set[tuple[str, str]] = set()
+                seen_source_ids: set[str] = set()
+                seen_record_ids: set[str] = set()
                 for split_info in splits[:100]:
                     if remaining <= 0 or len(records) >= settings.sources.max_records:
                         break
-                    config, split = split_info["config"], split_info["split"]
+                    if not isinstance(split_info, dict):
+                        _issue(issues, "huggingface", dataset, "unsupported_structure", "Invalid split entry")
+                        continue
+                    config, split = split_info.get("config"), split_info.get("split")
                     canonical_split = _hf_split(split)
                     if canonical_split is None:
                         _issue(issues, "huggingface", dataset, "unsupported_official_split")
                         continue
+                    if not isinstance(config, str):
+                        _issue(issues, "huggingface", dataset, "unsupported_structure", "Invalid split config")
+                        continue
+                    split_key = (config, split)
+                    if split_key in seen_splits:
+                        _issue(issues, "huggingface", f"{dataset}/{config}/{split}", "duplicate_split",
+                               "Dataset viewer returned a duplicate (config, split) entry")
+                        continue
+                    seen_splits.add(split_key)
                     offset = 0
                     while remaining > 0 and len(records) < settings.sources.max_records:
                         length = min(100, remaining)
@@ -418,6 +433,10 @@ def _hf_records(task: TaskSpec, settings: Settings, root: Path, fetcher: Fetcher
                             "dataset": dataset, "config": config, "split": split,
                             "offset": offset, "length": length})))
                         rows = payload.get("rows", [])
+                        if not isinstance(rows, list):
+                            _issue(issues, "huggingface", f"{dataset}/{config}/{split}", "unsupported_structure",
+                                   "Dataset viewer rows payload must be a list")
+                            break
                         if not rows:
                             break
                         for item in rows[:length]:
@@ -429,10 +448,19 @@ def _hf_records(task: TaskSpec, settings: Settings, root: Path, fetcher: Fetcher
                                        "Invalid viewer row identity")
                                 continue
                             source_id = f"{dataset}/{config}/{split}/{row_index}"
+                            record_id = "hf-" + hashlib.sha256(source_id.encode()).hexdigest()[:24]
+                            if source_id in seen_source_ids or record_id in seen_record_ids:
+                                _issue(issues, "huggingface", source_id, "duplicate_row_id",
+                                       "Dataset viewer returned a duplicate row identity")
+                                continue
+                            seen_source_ids.add(source_id)
+                            seen_record_ids.add(record_id)
                             try:
                                 if item.get("truncated_cells"):
                                     raise FetchError("Viewer row is truncated")
-                                row = item["row"]
+                                row = item.get("row")
+                                if not isinstance(row, dict):
+                                    raise ValueError("Viewer row payload must be an object")
                                 image_column = next((name for name in IMAGE_COLUMNS if row.get(name) is not None), None)
                                 # Findings and impression both belong to the same row/image.
                                 if isinstance(row.get("report"), str) and row["report"].strip():
@@ -454,7 +482,7 @@ def _hf_records(task: TaskSpec, settings: Settings, root: Path, fetcher: Fetcher
                                 image_provenance: list[dict] = []
                                 images = [_store_image(fetcher.get(url), root, image_provenance) for url in urls]
                                 records.append(EvidenceRecord(
-                                    id="hf-" + hashlib.sha256(source_id.encode()).hexdigest()[:24],
+                                    id=record_id,
                                     source="huggingface", source_id=source_id,
                                     url=f"{HF}/datasets/{dataset}", license=license_name, evidence=evidence,
                                     images=images, group_id=group_id, patient_id=patient_id, split=canonical_split,
@@ -473,7 +501,15 @@ def _hf_records(task: TaskSpec, settings: Settings, root: Path, fetcher: Fetcher
                         count = min(len(rows), length)
                         remaining -= count
                         offset += count
-                        if count < length or offset >= payload.get("num_rows_total", offset + 1):
+                        if "num_rows_total" in payload:
+                            total = payload["num_rows_total"]
+                            if type(total) is not int or total < 0:
+                                _issue(issues, "huggingface", f"{dataset}/{config}/{split}",
+                                       "unsupported_structure", "Invalid num_rows_total in viewer response")
+                                break
+                            if count < length or offset >= total:
+                                break
+                        elif count < length:
                             break
             except DownloadLimit as exc:
                 raise _CollectionBudget(str(exc), records) from exc
@@ -556,12 +592,20 @@ def _pmc_licensed_figures(pmcid: str, prefix: str, metadata: dict, task: TaskSpe
         if PurePosixPath(filename).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
             media.setdefault(PurePosixPath(filename).stem, []).append(url)
     records = []
+    seen_figure_ids: set[str] = set()
+    seen_source_ids: set[str] = set()
     figure_limit = 8 if settings.sources.pmc_pairing_mode == "single_case" else settings.sources.max_records
     for index, figure in enumerate(article.findall(".//{*}fig")):
         if len(records) >= figure_limit:
             break
         figure_id = figure.get("id", str(index))
         source_id = f"{prefix.rstrip('/')}:{figure_id}"
+        if figure_id in seen_figure_ids or source_id in seen_source_ids:
+            _issue(issues, "pmc", source_id, "duplicate_figure_id",
+                   "PMC article XML contains a duplicate figure identifier")
+            continue
+        seen_figure_ids.add(figure_id)
+        seen_source_ids.add(source_id)
         if case_document is not None and not any(
                 figure_id in row["xrefs"] for row in case_document["paragraphs"]):
             _issue(issues, "pmc", source_id, "case_figure_not_referenced",
@@ -1149,4 +1193,17 @@ def collect_sources(task: TaskSpec, settings: Settings, root: Path, *,
     finally:
         if owned:
             fetcher.close()
-    return records, issues
+    deduped: list[EvidenceRecord] = []
+    seen_record_ids: set[str] = set()
+    for record in records:
+        if not hasattr(record, "id"):
+            deduped.append(record)
+            continue
+        if record.id in seen_record_ids:
+            _issue(issues, getattr(record, "source", "unknown"),
+                   getattr(record, "source_id", str(record.id)),
+                   "duplicate_record_id", f"Duplicate record id: {record.id}")
+            continue
+        seen_record_ids.add(record.id)
+        deduped.append(record)
+    return deduped, issues

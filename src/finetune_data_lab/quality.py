@@ -4,7 +4,12 @@ from __future__ import annotations
 import hashlib
 import io
 import math
+import multiprocessing
+import os
 import re
+from collections.abc import Iterable
+from concurrent.futures import ProcessPoolExecutor
+from itertools import islice
 from pathlib import Path
 from threading import RLock
 
@@ -12,19 +17,106 @@ from PIL import Image, ImageFile, ImageOps
 
 from .benchmark_documents import benchmark_source_documents, record_pmc_documents
 from .benchmark_raw_images import benchmark_raw_images
+from .image_cache import CacheKey, current_cache, key_from_stat, stat_signature
 from .models import EvidenceRecord, QA
 
 _IMAGE_DECODE_LOCK = RLock()
 PIXEL_DIGEST_VERSION = "exif-rgb-v1"
+_PARALLEL_IMAGE_THRESHOLD = 64
+_MAX_IMAGE_WORKERS = 4
 
 
 def normalize_whitespace(value: str) -> str:
     return " ".join(value.split())
 
 
+def _decode_bytes(raw: bytes, expected_sha256: str | None = None, *, native_gray16: bool = False) -> dict:
+    if native_gray16 and raw.startswith(b"\x89PNG\r\n\x1a\n") and raw[24:26] == bytes([16, 0]):
+        from .grayscale16 import native_png16
+        _, info = native_png16(raw)
+        if expected_sha256 is not None and info["sha256"] != expected_sha256:
+            raise ValueError("image hash mismatch")
+        return info | {"pixel_sha256": info["native_pixel_sha256"],
+                       "pixel_digest_version": info["native_pixel_digest_version"]}
+    return inspect_image_bytes(raw, expected_sha256)
+
+
+def _inspect_path(path: str | Path, expected_sha256: str | None = None, *,
+                  native_gray16: bool = False, prefetched: dict[CacheKey, dict] | None = None) -> dict:
+    cache = current_cache()
+    if cache is None and not prefetched:
+        return _decode_bytes(Path(path).read_bytes(), expected_sha256, native_gray16=native_gray16)
+    resolved = os.path.realpath(path, strict=True)
+    st_before = os.stat(resolved)
+    key = key_from_stat(resolved, st_before, native_gray16=native_gray16)
+    if cache is not None:
+        cached = cache.get(key, expected_sha256=expected_sha256)
+        if cached is not None:
+            return cached
+    if prefetched is not None and key in prefetched:
+        info = dict(prefetched[key])
+        if expected_sha256 is not None and info["sha256"] != expected_sha256:
+            raise ValueError("image hash mismatch")
+        return info
+    raw = Path(resolved).read_bytes()
+    st_after = os.stat(resolved)
+    info = _decode_bytes(raw, expected_sha256, native_gray16=native_gray16)
+    if cache is not None and stat_signature(st_before) == stat_signature(st_after):
+        cache.put(key, info)
+    return info
+
+
+def _inspect_image_worker(args: tuple[str, bool]) -> tuple[dict | None, bool, tuple[int, int, int, int, int] | None]:
+    resolved, native_gray16 = args
+    try:
+        st_before = os.stat(resolved)
+        raw = Path(resolved).read_bytes()
+        st_after = os.stat(resolved)
+        info = _decode_bytes(raw, None, native_gray16=native_gray16)
+        sig_before = stat_signature(st_before)
+        sig = sig_before if sig_before == stat_signature(st_after) else None
+        return info, False, sig
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None, True, None
+
+
+def _prefetch_images(paths: Iterable[str | Path], *, native_gray16: bool = False) -> dict[CacheKey, dict]:
+    cache = current_cache()
+    targets: dict[CacheKey, str] = {}
+    for path in paths:
+        try:
+            resolved = os.path.realpath(path, strict=True)
+            st = os.stat(resolved)
+        except OSError:
+            continue
+        key = key_from_stat(resolved, st, native_gray16=native_gray16)
+        if key in targets:
+            continue
+        if cache is not None and key in cache:
+            continue
+        targets[key] = resolved
+    if len(targets) < _PARALLEL_IMAGE_THRESHOLD:
+        return {}
+    workers = min(_MAX_IMAGE_WORKERS, os.cpu_count() or 1)
+    if workers <= 1:
+        return {}
+    prefetched: dict[CacheKey, dict] = {}
+    pending = iter(targets.items())
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+        while batch := list(islice(pending, workers * 16)):
+            worker_args = ((resolved, native_gray16) for _, resolved in batch)
+            results = pool.map(_inspect_image_worker, worker_args, chunksize=4)
+            for (key, _), (info, failed, sig) in zip(batch, results, strict=True):
+                if not failed and info is not None and sig == key[1:6]:
+                    prefetched[key] = info
+                    if cache is not None:
+                        cache.put(key, info)
+    return prefetched
+
+
 def inspect_image(path: str | Path, expected_sha256: str | None = None) -> dict:
     """Decode the actual bytes, rather than trusting an image's filename."""
-    return inspect_image_bytes(Path(path).read_bytes(), expected_sha256)
+    return _inspect_path(path, expected_sha256, native_gray16=False)
 
 
 def inspect_image_bytes(raw: bytes, expected_sha256: str | None = None) -> dict:
@@ -80,6 +172,19 @@ def normalize_records(records: list[EvidenceRecord], cleaner: str) -> tuple[list
             finally:
                 ImageFile.LOAD_TRUNCATED_IMAGES = previous
     clean, rejected = [], []
+    prefetch_paths: list[str] = []
+    candidate_ids: set[str] = set()
+    for record, text in zip(records, normalized_texts, strict=True):
+        if record.id in candidate_ids:
+            break
+        candidate_ids.add(record.id)
+        if not normalize_whitespace(text):
+            continue
+        hashes = [image.sha256 for image in record.images]
+        if len(set(hashes)) != len(hashes):
+            continue
+        prefetch_paths.extend(image.path for image in record.images)
+    prefetched = _prefetch_images(prefetch_paths, native_gray16=False)
     seen_ids: set[str] = set()
     for record, text in zip(records, normalized_texts, strict=True):
         if record.id in seen_ids:
@@ -91,7 +196,8 @@ def normalize_records(records: list[EvidenceRecord], cleaner: str) -> tuple[list
             hashes = [image.sha256 for image in record.images]
             if len(set(hashes)) != len(hashes):
                 raise ValueError("duplicate image reference within evidence")
-            inspections = [inspect_image(image.path, image.sha256) for image in record.images]
+            inspections = [_inspect_path(image.path, image.sha256, native_gray16=False, prefetched=prefetched)
+                           for image in record.images]
             if len({item["pixel_sha256"] for item in inspections}) != len(inspections):
                 raise ValueError("duplicate decoded pixels within evidence")
             copied = record.model_copy(deep=True)
@@ -125,20 +231,18 @@ def _connected_components(records: list[EvidenceRecord], image_root: Path | None
     owners: dict[tuple, str] = {}
     inspections: dict[str, list[dict]] = {}
 
+    ordered = sorted(records, key=lambda r: r.id)
+    prefetched = _prefetch_images(
+        (Path(image_root) / image.path if image_root is not None else Path(image.path)
+         for record in ordered for image in record.images),
+        native_gray16=native_gray16,
+    )
+
     def inspect(reference):
         path = Path(image_root) / reference.path if image_root is not None else Path(reference.path)
-        if native_gray16:
-            raw = path.read_bytes()
-            if raw.startswith(b"\x89PNG\r\n\x1a\n") and raw[24:26] == bytes([16, 0]):
-                from .grayscale16 import native_png16
-                _, info = native_png16(raw)
-                if info["sha256"] != reference.sha256:
-                    raise ValueError("image hash mismatch")
-                return info | {"pixel_sha256": info["native_pixel_sha256"],
-                               "pixel_digest_version": info["native_pixel_digest_version"]}
-        return inspect_image(path, reference.sha256)
+        return _inspect_path(path, reference.sha256, native_gray16=native_gray16, prefetched=prefetched)
 
-    for record in sorted(records, key=lambda r: r.id):
+    for record in ordered:
         keys = [("image", image.sha256) for image in record.images]
         inspections[record.id] = [inspect(image) for image in record.images]
         keys.extend(("pixels", info["pixel_sha256"]) for info in inspections[record.id])

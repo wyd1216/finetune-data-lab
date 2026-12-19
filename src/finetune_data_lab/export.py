@@ -7,12 +7,14 @@ import os
 import re
 import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit, urlunsplit
 
 from .claim_quality import (AcceptedClaimSample, CLAIM_QUALITY_VERSION, validate_claim_qa,
                             combine_claim_judgments, validate_claim_judgment,
                             claim_types, CLAIM_QUALITY_VERSIONS, CLINICAL_CLAIM_QUALITY_VERSION)
+from .image_cache import disable_inspection_cache
 from .models import AcceptedSample, EvidenceRecord, Judgment, SourceSupervisedSample, TaskSpec
 from .package_files import inventory
 from .quality import group_and_split, validate_qa
@@ -1050,8 +1052,24 @@ def _check_counts(observed, expected, label):
         raise ValueError(f"{label} count mismatch")
 
 
+def _hash_artifacts(actual: dict[str, Path]) -> dict[str, str]:
+    items = sorted(actual.items())
+    if len(items) >= 64:
+        workers = min(4, os.cpu_count() or 1)
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                digests = list(pool.map(_sha, (path for _, path in items)))
+            return {relative: digest for (relative, _), digest in zip(items, digests, strict=True)}
+    return {relative: _sha(path) for relative, path in items}
+
+
 def verify_export(output: Path) -> dict:
     """Verify file hashes, source isolation, both adapter schemas, and image loads."""
+    with disable_inspection_cache():
+        return _verify_export_cold(output)
+
+
+def _verify_export_cold(output: Path) -> dict:
     output = Path(output).resolve()
     manifest = json.loads(_contained(output, "manifest.json").read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or not manifest or not isinstance(manifest.get("version", ""), str):
@@ -1110,8 +1128,9 @@ def verify_export(output: Path) -> dict:
     del actual["manifest.json"]
     if actual.keys() != artifacts.keys():
         raise ValueError("artifact list differs from manifest")
-    for relative, checksum in artifacts.items():
-        if _sha(actual[relative]) != checksum:
+    hashed = _hash_artifacts(actual)
+    for relative in sorted(artifacts):
+        if hashed[relative] != artifacts[relative]:
             raise ValueError(f"artifact checksum mismatch: {relative}")
     sources = [EvidenceRecord.model_validate(row, strict=claim_mode) for row in _read_jsonl(output / "sources.jsonl")]
     _validate_collection_receipt(sources, manifest.get("metadata", {}))
@@ -1232,6 +1251,7 @@ def verify_export(output: Path) -> dict:
     if not isinstance(info, dict) or info.keys() != {f"medical_vqa_{split}" for split in SPLITS}:
         raise ValueError("Unexpected LLaMA-Factory registration set")
     counts = {}
+    loaded_paths: set[str] = set()
     for split in SPLITS:
         samples = sorted((item for item in accepted if item.split == split), key=lambda item: item.id)
         trl = _read_jsonl(output / "trl" / f"{split}.jsonl")
@@ -1271,12 +1291,42 @@ def verify_export(output: Path) -> dict:
             dataset = _trl_from_rows(output, trl)
             if len(dataset) != len(samples):
                 raise ValueError("TRL loader row count mismatch")
-            for index, sample in enumerate(samples):
-                images = dataset[index]["images"]
-                if len(images) != len(sample.images):
+            arrow_images = dataset.data["images"].to_pylist()
+            if len(arrow_images) != len(samples):
+                raise ValueError("TRL loader row count mismatch")
+            for index, (sample, entries) in enumerate(zip(samples, arrow_images, strict=True)):
+                if not isinstance(entries, list) or len(entries) != len(sample.images):
                     raise ValueError("TRL loader image count mismatch")
-                for image in images:
-                    image.load()
+                expected_paths = [str(_contained(output, image.path)) for image in sample.images]
+                needs_decode = False
+                for entry, expected_path in zip(entries, expected_paths, strict=True):
+                    if not isinstance(entry, dict):
+                        raise ValueError("TRL loader image entry invalid")
+                    entry_path = entry.get("path")
+                    entry_bytes = entry.get("bytes")
+                    if entry_bytes is not None:
+                        if entry_path is not None and entry_path != expected_path:
+                            raise ValueError("TRL loader image path mismatch")
+                        needs_decode = True
+                    elif not isinstance(entry_path, str):
+                        needs_decode = True
+                    else:
+                        if entry_path != expected_path:
+                            raise ValueError("TRL loader image path mismatch")
+                        if entry_path not in loaded_paths:
+                            needs_decode = True
+                if needs_decode:
+                    images = dataset[index]["images"]
+                    if len(images) != len(sample.images):
+                        raise ValueError("TRL loader image count mismatch")
+                    for entry, image in zip(entries, images, strict=True):
+                        entry_path = entry.get("path")
+                        entry_bytes = entry.get("bytes")
+                        if entry_bytes is not None or not isinstance(entry_path, str):
+                            image.load()
+                        elif entry_path not in loaded_paths:
+                            image.load()
+                            loaded_paths.add(entry_path)
             from datasets import Dataset
             loaded_lf = Dataset.from_list(factory)
             if len(loaded_lf) != len(samples):
