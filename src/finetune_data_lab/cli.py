@@ -85,6 +85,10 @@ def main(argv=None):
     overlap.add_argument("--compare", type=Path, help="Also compare a second verified package")
     overlap.add_argument("--pixels", action="store_true", help="Recompute exact PNG/JPEG pixel identities")
     overlap.add_argument("--workers", type=int, help="Pixel decoding processes (automatic up to 4, use 1 for serial)")
+    catalog_audit = sub.add_parser("audit-catalog", help="Audit catalog.json assets for cross-purpose leakage using aggregate counts")
+    catalog_audit.add_argument("catalog", type=Path)
+    catalog_audit.add_argument("--pixels", action="store_true", help="Recompute exact PNG/JPEG pixel identities (skips NIfTI)")
+    catalog_audit.add_argument("--workers", type=int, help="Pixel decoding processes (automatic up to 4, use 1 for serial)")
     rrg = sub.add_parser("rrg", help="Audit report-generation datasets and test preprocessing")
     rrg_sub = rrg.add_subparsers(dest="rrg_command", required=True)
     rrg_verify = rrg_sub.add_parser("verify", help="Verify RRG release contents and split integrity")
@@ -504,6 +508,21 @@ def main(argv=None):
                 raise ValueError("Overlap audit failed. Run verify locally on each supported QA or RRG package. "
                                  "Use --pixels only for PNG/JPEG images.") from exc
             code = 2 if result["cross_split_pairs_with_overlap"] else 0
+        elif arguments.command == "audit-catalog":
+            from .catalog_audit import audit_catalog
+            if arguments.workers is not None and (not arguments.pixels or arguments.workers < 1):
+                raise ValueError("Use --workers with --pixels and a positive integer")
+            try:
+                result = audit_catalog(arguments.catalog, pixels=arguments.pixels, workers=arguments.workers)
+            except (ValueError, RuntimeError, OSError, KeyError, TypeError, IndexError, AttributeError) as exc:
+                raise ValueError("Catalog audit failed. Verify catalog JSON structure, relative asset paths, "
+                                 "and readable package metadata.") from exc
+            if result["cross_purpose_leaks"] or result["purpose_split_conflicts"]:
+                code = 2
+            elif not result["summary"]["complete"]:
+                code = 1
+            else:
+                code = 0
         elif arguments.command == "rrg":
             if arguments.rrg_command == "verify":
                 from .rrg import verify_report_release

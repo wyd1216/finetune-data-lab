@@ -10,7 +10,14 @@ from .storage import RunLock, digest, read_json, write_json
 SPLITS = ("train", "validation", "test")
 XR_SCHEMAS = ("btxrd-xr-rrg-v2", "btxrd-xr-rrg-v3")
 XR_ADAPTERS = ("hme-xr-rrg-holdout-", "graz-wrist-rrg-holdout-")
-EVALUATION_ONLY = (*XR_ADAPTERS, "spine-mets-rrg-holdout-", "bone-xr-public-development-")
+HOLDOUT_CONTRACT_VERSIONS = (
+    "dolchid-rrg-cbct-holdout-",
+    "myeloma-rrg-holdout-",
+    "bone-rrg-3d-holdout-",
+)
+EVALUATION_ONLY = (*XR_ADAPTERS, "spine-mets-rrg-holdout-", "bone-xr-public-development-", *HOLDOUT_CONTRACT_VERSIONS)
+EVALUATION_PURPOSES = ("evaluation_only", "myeloma_only_evaluation")
+EVALUATION_SCOPES = ("evaluation_only", "local_noncommercial_evaluation")
 CT_TRAINING = "bone-rrg-ct-training-research-"
 REPORT_VERSIONS = (*EVALUATION_ONLY, CT_TRAINING)
 
@@ -67,10 +74,67 @@ def _file_pin(pin):
     return pin.get("sha256") if isinstance(pin, dict) else pin
 
 
+def _is_evaluation_purpose(purpose):
+    return isinstance(purpose, str) and (purpose in EVALUATION_PURPOSES or purpose.endswith("_evaluation_only"))
+
+
+def release_version(manifest):
+    """Resolve release identifier from 'version' or 'contract', failing closed on conflicts."""
+    require(isinstance(manifest, dict), "Invalid RRG manifest")
+    has_version = "version" in manifest
+    has_contract = "contract" in manifest
+    if has_version and has_contract:
+        version, contract = manifest["version"], manifest["contract"]
+        require(isinstance(version, str) and isinstance(contract, str) and bool(version.strip()) and version == contract,
+                "Conflicting RRG manifest version and contract")
+        return version
+    if has_contract:
+        contract = manifest["contract"]
+        require(isinstance(contract, str) and bool(contract.strip()), "Invalid RRG manifest contract")
+        return contract
+    if has_version:
+        version = manifest["version"]
+        require(isinstance(version, str), "Invalid RRG manifest version")
+        return version
+    return ""
+
+
+def release_files(manifest):
+    """Resolve pinned artifact map from 'files' or 'artifacts', failing closed on conflicts."""
+    require(isinstance(manifest, dict), "Invalid RRG manifest")
+    has_files = "files" in manifest
+    has_artifacts = "artifacts" in manifest
+    if has_files and has_artifacts:
+        files, artifacts = manifest["files"], manifest["artifacts"]
+        require(isinstance(files, dict) and isinstance(artifacts, dict) and digest(files) == digest(artifacts),
+                "Conflicting RRG manifest files and artifacts")
+        return files
+    if has_files:
+        files = manifest["files"]
+        require(isinstance(files, dict), "Unsupported RRG manifest format")
+        return files
+    if has_artifacts:
+        artifacts = manifest["artifacts"]
+        require(isinstance(artifacts, dict), "Unsupported RRG manifest format")
+        return artifacts
+    raise ValueError("Unsupported RRG manifest format")
+
+
 def _check_scope(root, manifest, splits, received):
     """Bind the same policy and small pinned summaries during verification and registration."""
-    version = manifest.get("version", "")
-    pins = manifest["files"]
+    version = release_version(manifest)
+    pins = release_files(manifest)
+    holdout_contract = version.startswith(HOLDOUT_CONTRACT_VERSIONS)
+    if "counts" in manifest and (holdout_contract or received is not None):
+        require(_split_counts(manifest["counts"]) == splits, "RRG manifest and receipt split counts disagree")
+    if version.startswith("bone-rrg-3d-holdout-"):
+        require(manifest.get("scope") in EVALUATION_SCOPES, "RRG 3D holdout requires an evaluation scope")
+    elif "scope" in manifest and holdout_contract:
+        require(manifest["scope"] in EVALUATION_SCOPES, "RRG holdout manifest scope must be evaluation-only")
+    if version.startswith(("dolchid-rrg-cbct-holdout-", "myeloma-rrg-holdout-")):
+        require(_is_evaluation_purpose(manifest.get("purpose")), "RRG holdout requires an evaluation-only purpose")
+    elif "purpose" in manifest and holdout_contract:
+        require(_is_evaluation_purpose(manifest["purpose"]), "RRG holdout manifest purpose must be evaluation-only")
     summaries = [manifest[key] for key in ("summary", "validation") if key in manifest]
     for name in ("summary.json", "validation.json"):
         if name in pins:
@@ -80,11 +144,15 @@ def _check_scope(root, manifest, splits, received):
             summaries.append(read_json(path))
     require(all(isinstance(s, dict) for s in summaries), "Invalid RRG summary")
     if version.startswith("bone-xr-public-development-"):
-        require(received.get("scope") == "evaluation_only" and summaries
+        require(received is not None and received.get("scope") == "evaluation_only" and summaries
                 and all(s.get("scope") == "evaluation_only" for s in summaries)
                 and splits == {"train": 0, "validation": splits.get("validation"), "test": 0},
                 "Public XR development data must be validation-only")
-    if version.startswith(EVALUATION_ONLY) or received.get("scope") == "evaluation_only":
+    if (version.startswith(EVALUATION_ONLY)
+            or manifest.get("scope") in EVALUATION_SCOPES
+            or _is_evaluation_purpose(manifest.get("purpose"))
+            or (received is not None and (received.get("scope") in EVALUATION_SCOPES
+                                          or _is_evaluation_purpose(received.get("purpose"))))):
         require(not splits.get("train"), "RRG evaluation data cannot include training rows")
     if version.startswith(CT_TRAINING):
         require(not splits.get("validation") and not splits.get("test"), "Research CT release must be train-only")
@@ -93,12 +161,21 @@ def _check_scope(root, manifest, splits, received):
         require(expected in pins, "Missing RRG release summary")
     for summary in summaries:
         require(_split_counts(summary.get("splits")) == splits, "RRG summary and receipt split counts disagree")
-        for key in ("status", "scope"):
-            if key in summary:
-                require(received.get(key) == summary[key], f"RRG summary and receipt {key} disagree")
-        if version.startswith(REPORT_VERSIONS):
-            require(summary.keys() <= received.keys() and digest(summary) == digest({k: received[k] for k in summary}),
-                    "RRG pinned summary differs from the release receipt")
+        if holdout_contract:
+            if "scope" in summary:
+                require(summary["scope"] in EVALUATION_SCOPES, "RRG holdout summary scope must be evaluation-only")
+            if "purpose" in summary:
+                require(_is_evaluation_purpose(summary["purpose"]), "RRG holdout summary purpose must be evaluation-only")
+                if "purpose" in manifest:
+                    require(summary["purpose"] == manifest["purpose"],
+                            "RRG summary and manifest purpose disagree")
+        if received is not None:
+            for key in ("status", "scope", "purpose"):
+                if key in summary:
+                    require(received.get(key) == summary[key], f"RRG summary and receipt {key} disagree")
+            if version.startswith(REPORT_VERSIONS):
+                require(summary.keys() <= received.keys() and digest(summary) == digest({k: received[k] for k in summary}),
+                        "RRG pinned summary differs from the release receipt")
     return summaries
 
 
@@ -143,29 +220,63 @@ def _check_records(root, files, splits, version):
             output = record.get("output", record)
             require(isinstance(output, dict) and all(_nonempty(output.get(k)) for k in ("findings", "impression")),
                     "Empty RRG report section")
-            images = record.get("images")
-            if "images" not in record and isinstance(record.get("input"), dict):
+            if "images" in record:
+                images = record.get("images")
+                require(isinstance(images, list), "RRG report references a duplicate or unpinned image")
+                if "image" in record:
+                    require(_nonempty(record["image"]) and images == [record["image"]],
+                            "RRG record image and images fields disagree")
+            elif "image" in record:
+                image = record.get("image")
+                require(_nonempty(image) and image == image.strip(),
+                        "RRG report references a duplicate or unpinned image")
+                images = [image]
+            elif isinstance(record.get("input"), dict):
                 images = [record["input"].get("image")]
+            else:
+                images = None
             require(isinstance(images, list) and images and all(_nonempty(i) and i in files for i in images)
                     and len(set(images)) == len(images), "RRG report references a duplicate or unpinned image")
             for image in images:
                 if version.startswith(REPORT_VERSIONS):
-                    suffixes = ((".nii", ".nii.gz") if version.startswith((CT_TRAINING, "spine-mets-rrg-holdout-"))
-                                else (".png", ".jpeg", ".jpg"))
+                    nii_versions = (
+                        CT_TRAINING,
+                        "spine-mets-rrg-holdout-",
+                        "bone-rrg-3d-holdout-",
+                        "myeloma-rrg-holdout-",
+                    )
+                    suffixes = (".nii", ".nii.gz") if version.startswith(nii_versions) else (".png", ".jpeg", ".jpg")
                     require(image.lower().endswith(suffixes), "Unexpected RRG image type")
                 require(image_splits.setdefault(files[image], split) == split,
                         "Identical image crosses RRG partitions")
             if adapters:
                 require(_nonempty(record.get("instruction")) and _nonempty(record.get("report")),
                         "Incomplete RRG adapter text")
-            if version.startswith((*XR_ADAPTERS, CT_TRAINING)):
+            if version.startswith((*XR_ADAPTERS, CT_TRAINING, "dolchid-rrg-cbct-holdout-", "myeloma-rrg-holdout-")):
                 newline = "\n\n" if version.startswith("hme-xr-rrg-holdout-") else "\n"
                 require(record.get("report") == f"Findings: {output['findings']}{newline}Impression: {output['impression']}",
                         "RRG report differs from findings and impression")
+            elif version.startswith("bone-rrg-3d-holdout-"):
+                en_report = f"Findings: {output['findings']}\nImpression: {output['impression']}"
+                zh_report = f"影像所见: {output['findings']}\n诊断印象: {output['impression']}"
+                lang = record.get("report_language")
+                if lang == "zh":
+                    require(record.get("report") == zh_report, "RRG report differs from findings and impression")
+                elif lang == "en":
+                    require(record.get("report") == en_report, "RRG report differs from findings and impression")
+                elif lang is None:
+                    require(record.get("report") in (en_report, zh_report),
+                            "RRG report differs from findings and impression")
+                else:
+                    raise ValueError("Unsupported RRG report language")
         if adapters:
             for framework in ("trl", "llamafactory"):
                 path = f"{framework}/{name}"
-                require(path in files and rows(root / path) == [export_visual_report(r, framework) for r in partition],
+                expected_rows = []
+                for r in partition:
+                    normalized = r if "images" in r else {**r, "images": [r["image"]] if "image" in r else [r["input"]["image"]]}
+                    expected_rows.append(export_visual_report(normalized, framework))
+                require(path in files and rows(root / path) == expected_rows,
                         f"RRG {framework} adapter differs from {split} rows")
     if "accepted.jsonl" in files:
         remaining = set(records)
@@ -189,32 +300,37 @@ def verify_report_release(root):
     manifest = read_json(manifest_path)
     require(isinstance(manifest, dict), "Invalid RRG manifest")
     schema = manifest.get("schema_version")
+    version = release_version(manifest)
+    holdout_contract = version.startswith(HOLDOUT_CONTRACT_VERSIONS)
     receipt = root.with_suffix(".validation.json")
     received = None
-    if schema not in XR_SCHEMAS or receipt.exists() or receipt.is_symlink() or root.parent.name == "releases":
+    if receipt.exists() or receipt.is_symlink():
         require(receipt.is_file() and not receipt.is_symlink(), "Missing XR/RRG release receipt or unexpected symlink")
         received = read_json(receipt)
         require(isinstance(received, dict) and received.get("manifest_sha256") == file_sha(manifest_path),
                 "XR release pin or counts changed" if schema in XR_SCHEMAS else "RRG release pin changed")
         splits = _split_counts(received.get("splits"))
+    elif (schema not in XR_SCHEMAS and not holdout_contract) or (schema in XR_SCHEMAS and root.parent.name == "releases"):
+        require(False, "Missing XR/RRG release receipt or unexpected symlink")
     if schema in XR_SCHEMAS:
         counts = _split_counts(manifest.get("counts"))
         if received is not None:
             require(counts == splits, "XR release pin or counts changed")
+        inventory(root)  # Frozen recipe verifiers also replay their own inventories.
         if schema == "btxrd-xr-rrg-v3":
             from .btxrd_v3 import verify
+            result = verify(root, portable=True)
         else:
             from .btxrd_instances import verify
-        inventory(root)  # Frozen recipe verifiers also replay their own inventories.
-        result = verify(root)
+            result = verify(root)
         if received is not None:
             require(received["manifest_sha256"] == result["manifest_sha256"] and splits == result["counts"],
                     "XR release pin or counts changed")
         return {"status": "passed", **result}
 
-    version = manifest.get("version", "")
-    pins = manifest.get("files")
-    require(isinstance(version, str) and isinstance(pins, dict), "Unsupported RRG manifest format")
+    pins = release_files(manifest)
+    if received is None:
+        splits = _split_counts(manifest.get("counts"))
     files = inventory(root)
     del files["manifest.json"]
     require(files.keys() == pins.keys(), "RRG release inventory changed")
@@ -227,11 +343,12 @@ def verify_report_release(root):
         if name not in ("summary.json", "validation.json"):
             require(file_sha(path) == hashes[name], f"RRG file identity changed: {name}")
     counts = _check_records(root, hashes, splits, version)
-    for report in [received, *summaries]:
-        for key in ("patients", "source_patients"):
+    for report in ([received, *summaries] if received is not None else summaries):
+        for key in ("patients", "source_patients", "source_patient_groups"):
             if key in report:
                 require(type(report[key]) is int and report[key] == counts["patients"], "RRG patient count mismatch")
-    return {"status": "passed", "manifest_sha256": received["manifest_sha256"], "splits": splits,
+    manifest_sha = received["manifest_sha256"] if received is not None else file_sha(manifest_path)
+    return {"status": "passed", "manifest_sha256": manifest_sha, "splits": splits,
             **counts, "scope": "package_integrity"}
 
 
@@ -245,9 +362,13 @@ def _check_registration(relative, metadata, receipt, splits, purpose, license_na
     require(receipt.get("status") in ("partial", "complete", "passed", "source_binding_and_overlap_checks_passed"),
             "Cannot register an unreleased RRG package")
     require(_nonempty(purpose), "Missing RRG registration purpose")
-    evaluation = purpose == "evaluation_only" or purpose.endswith("_evaluation_only")
-    if (relative.startswith("benchmarks/") or metadata.get("version", "").startswith(EVALUATION_ONLY)
-            or receipt.get("scope") == "evaluation_only"):
+    evaluation = _is_evaluation_purpose(purpose)
+    version = release_version(metadata)
+    if (relative.startswith("benchmarks/") or version.startswith(EVALUATION_ONLY)
+            or metadata.get("scope") in EVALUATION_SCOPES
+            or _is_evaluation_purpose(metadata.get("purpose"))
+            or receipt.get("scope") in EVALUATION_SCOPES
+            or _is_evaluation_purpose(receipt.get("purpose"))):
         require(evaluation, "RRG evaluation package requires an evaluation-only catalog purpose")
     require(not (evaluation and splits.get("train")), "RRG evaluation data cannot include training rows")
     if "license" in metadata:
@@ -272,12 +393,13 @@ def register_release(data_root, package, *, asset_id, purpose, license_name):
     require(isinstance(accepted, dict) and file_sha(manifest) == accepted.get("manifest_sha256"),
             "Cannot register an unverified RRG manifest pin")
     metadata = read_json(manifest)
-    require(isinstance(metadata, dict) and isinstance(metadata.get("version", ""), str)
-            and isinstance(metadata.get("files"), dict), "Invalid RRG registration manifest")
+    require(isinstance(metadata, dict), "Invalid RRG registration manifest")
+    version = release_version(metadata)
+    release_files(metadata)
     splits = _split_counts(accepted.get("splits"))
     if metadata.get("schema_version") in XR_SCHEMAS:
         require(splits == _split_counts(metadata.get("counts")), "XR registration split counts changed")
-    elif metadata.get("version", "").startswith(REPORT_VERSIONS):
+    elif version.startswith(REPORT_VERSIONS):
         _check_scope(package, metadata, splits, accepted)
     source_patient_groups = _check_registration(relative, metadata, accepted, splits, purpose, license_name)
     access_policy = "immutable_published_version"

@@ -152,16 +152,77 @@ def _check_order(batch) -> None:
         raise ValueError("multi-image order was changed")
 
 
+def _read_trl_rows(path: Path) -> list[dict]:
+    parsed = []
+    with path.open(encoding="utf-8") as stream:
+        for line_number, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError as exc:
+                raise ValueError(f"Malformed JSONL at trl/train.jsonl:{line_number}") from exc
+            if not isinstance(row, dict):
+                raise ValueError(f"TRL JSONL row must be an object at line {line_number}")
+            parsed.append(row)
+    return parsed
+
+
+def _resolve_trl_image(package: Path, package_resolved: Path, item: object) -> Path:
+    if not isinstance(item, str) or not item or "\x00" in item:
+        raise ValueError("TRL image path must be a non-empty string")
+    candidate = Path(item)
+    if candidate.is_absolute():
+        resolved = candidate.resolve(strict=True)
+        if not resolved.is_file():
+            raise ValueError("TRL image path does not refer to a regular file")
+        return resolved
+    if ".." in candidate.parts or "\\" in item:
+        raise ValueError("TRL relative image path must not traverse outside package")
+    current = package
+    for part in candidate.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("TRL relative image path must not traverse symlinks")
+    resolved = current.resolve(strict=True)
+    if not resolved.is_relative_to(package_resolved) or not resolved.is_file():
+        raise ValueError("TRL relative image path escapes package or is missing")
+    return resolved
+
+
 def _trl_batches(package: Path, processor, max_length=None):
-    from datasets import Image as DatasetImage, Sequence, load_dataset
+    import pyarrow as pa
+    from datasets import Dataset, DatasetInfo, Features, Sequence
+    from datasets import Image as DatasetImage
     from trl.trainer.sft_trainer import DataCollatorForVisionLanguageModeling
 
     # Keep workers independent of the orchestration environment's pydantic.
     # The parent verifies the complete immutable package before starting them.
-    data = load_dataset("json", data_files=str(package / "trl/train.jsonl"), split="train", keep_in_memory=True)
-    data = data.map(lambda row: {"images": [str(package / item) for item in row["images"]]},
-                    keep_in_memory=True, load_from_cache_file=False)
-    data = data.cast_column("images", Sequence(DatasetImage()))
+    package = Path(package)
+    trl_dir = package / "trl"
+    jsonl_path = trl_dir / "train.jsonl"
+    if package.is_symlink() or trl_dir.is_symlink() or jsonl_path.is_symlink():
+        raise ValueError("trl/train.jsonl must not traverse symlinks")
+    package_resolved = package.resolve(strict=True)
+    if not jsonl_path.is_file() or not jsonl_path.resolve(strict=True).is_relative_to(package_resolved):
+        raise ValueError("trl/train.jsonl is missing or escapes package")
+    raw_rows = _read_trl_rows(jsonl_path)
+    images = Sequence(DatasetImage())
+    storage = Features({"images": images}).arrow_schema.field("images").type
+    paths = []
+    for row in raw_rows:
+        row_images = row.get("images")
+        if not isinstance(row_images, list):
+            raise ValueError("TRL row requires an 'images' list")
+        paths.append([{"path": str(_resolve_trl_image(package, package_resolved, item))} for item in row_images])
+    column = pa.array(paths, type=storage)
+    keys = list(dict.fromkeys(key for row in raw_rows for key in row))
+    if "images" not in keys:
+        keys.append("images")
+    table = pa.table({key: column if key == "images" else [row.get(key) for row in raw_rows] for key in keys})
+    features = Features.from_arrow_schema(table.schema)
+    features["images"] = images
+    data = Dataset(table, info=DatasetInfo(features=features))
     collator = DataCollatorForVisionLanguageModeling(processor=processor, max_length=max_length,
                                                     completion_only_loss=True)
     def collate(limit, offset=0):
