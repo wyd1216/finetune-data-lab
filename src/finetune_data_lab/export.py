@@ -715,7 +715,7 @@ def publish_dataset(samples: list[AcceptedSample | SourceSupervisedSample | Acce
         metadata["pmc_pairing_mode"] = ("single_case" if cases == len(pmc_records)
                                         else "mixed" if cases else "figure")
     _validate_pmc_pairing(records, metadata.get("pmc_pairing_mode"), metadata.get("pmc_required_modalities"))
-    if any(record.metadata.get("case_linkage", {}).get("version") == "pmc-single-case-4"
+    if any(isinstance(link := record.metadata.get("case_linkage"), dict) and link.get("version") == "pmc-single-case-4"
            for record in records) and metadata.get("qa_contract") != CLINICAL_CLAIM_QUALITY_VERSION:
         raise ValueError("Single-modality case linkage requires image-claims-2/schema 5")
     if claim_mode:

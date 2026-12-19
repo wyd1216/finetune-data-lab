@@ -45,16 +45,19 @@ def read_cohort(package):
 
 
 def record_images(row):
+    found = []
     images = row.get("images")
-    if isinstance(images, (list, tuple)) and images:
-        return images
+    if isinstance(images, (list, tuple)):
+        found.extend(x.strip() for x in images if isinstance(x, str) and x.strip())
+    elif isinstance(images, str) and images.strip():
+        found.append(images.strip())
     image = row.get("image")
     if isinstance(image, str) and image.strip():
-        return [image]
+        found.append(image.strip())
     nested = row.get("input")
     if isinstance(nested, dict) and isinstance(nested.get("image"), str) and nested["image"].strip():
-        return [nested["image"]]
-    return []
+        found.append(nested["image"].strip())
+    return list(dict.fromkeys(found))
 
 
 def image_pin(package_manifest, name):

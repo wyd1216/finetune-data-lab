@@ -197,6 +197,31 @@ def _close_document_keys(seeds, groups):
     return component
 
 
+def _all_document_groups(state):
+    """Collect document key groups from document_groups, accepted cases, and seen_documents."""
+    seen_docs = state.get("seen_documents", {})
+    return [
+        *state.get("document_groups", []),
+        *(c["document_keys"] for c in state["accepted"]),
+        *([k, f"pmcid:{meta['pmcid']}"] for k, meta in seen_docs.items()
+          if isinstance(meta, dict) and isinstance(meta.get("pmcid"), str)),
+    ]
+
+
+def _preflight_document_groups(run_dir):
+    """Recover document key groups from persisted preflight receipts on legacy resume."""
+    preflights_dir = Path(run_dir) / "preflights"
+    if not preflights_dir.is_dir():
+        return []
+    groups = []
+    for path in sorted(preflights_dir.glob("*.json")):
+        preflight = read_json(path)
+        group = sorted({*original_keys(preflight), f"pmcid:{path.stem}"})
+        if group:
+            groups.append(group)
+    return groups
+
+
 def _apply_document_gate(state, pmcid, split, keys, selection):
     """Enforce append-only seen_documents, document_groups closure, and monotonic blocked_documents."""
     seen_docs = state.setdefault("seen_documents", {})
@@ -207,12 +232,7 @@ def _apply_document_gate(state, pmcid, split, keys, selection):
         doc_groups.append(group)
     # Include accepted cases and seen_docs owner links so legacy checkpoints
     # missing document_groups still close transitive edges across known records.
-    all_groups = [
-        *doc_groups,
-        *(c["document_keys"] for c in state["accepted"]),
-        *([k, f"pmcid:{meta['pmcid']}"] for k, meta in seen_docs.items()
-          if isinstance(meta, dict) and isinstance(meta.get("pmcid"), str)),
-    ]
+    all_groups = _all_document_groups(state)
     key_set = set(group)
     component = _close_document_keys(key_set, all_groups)
     conflict = partition_conflict(sorted(component), split, selection)
@@ -266,13 +286,16 @@ def _apply_document_gate(state, pmcid, split, keys, selection):
 
 
 def _record_bytes_overlap(record, protected):
-    protected_lower = {h.lower() for h in protected if isinstance(h, str)}
-    hashes = {image.sha256.lower() for image in record.images if isinstance(image.sha256, str)}
+    protected_lower = {h.strip().lower() for h in protected if isinstance(h, str) and h.strip()}
+    hashes = {image.sha256.strip().lower() for image in record.images
+              if isinstance(image.sha256, str) and image.sha256.strip()}
     provenance = record.metadata.get("image_provenance")
-    if isinstance(provenance, list):
+    if isinstance(provenance, (list, tuple)):
         for item in provenance:
             if isinstance(item, dict) and isinstance(item.get("original_sha256"), str):
-                hashes.add(item["original_sha256"].lower())
+                val = item["original_sha256"].strip().lower()
+                if val:
+                    hashes.add(val)
     return bool(hashes & protected_lower)
 
 
@@ -375,6 +398,10 @@ def run_bone_diagnosis(config: DiagnosisConfig, task: str, run_dir: Path, *, res
             state.setdefault("seen_documents", {})
             state.setdefault("blocked_documents", [])
             state.setdefault("document_groups", [])
+            if resume:
+                for group in _preflight_document_groups(run_dir):
+                    if group not in state["document_groups"]:
+                        state["document_groups"].append(group)
             queue = read_json(run_dir / "candidate-queue.json")["assignments"]
             if queue != freeze_queue(selection, config.max_documents, parents) or state["fingerprint"] != invocation["fingerprint"]:
                 raise ValueError("Diagnosis frozen queue changed")
@@ -409,9 +436,14 @@ def run_bone_diagnosis(config: DiagnosisConfig, task: str, run_dir: Path, *, res
                             preflight = preflight_pmc_document(pmcid, fetcher,
                                 allowed_licenses=config.allowed_licenses, output_root=run_dir / "sources")
                             write_json(run_dir / "preflights" / (pmcid + ".json"), preflight)
-                            if preflight["status"] != "preflight_passed":
-                                raise ValueError("preflight:" + ",".join(r["reason"] for r in preflight["reasons"]))
                             keys = original_keys(preflight)
+                            if preflight["status"] != "preflight_passed":
+                                try:
+                                    _apply_document_gate(state, pmcid, split, keys, selection)
+                                except ValueError as exc:
+                                    if str(exc) != "duplicate_original_document_group":
+                                        raise
+                                raise ValueError("preflight:" + ",".join(r["reason"] for r in preflight["reasons"]))
                             _apply_document_gate(state, pmcid, split, keys, selection)
                             issues = []
                             records = _pmc_licensed_figures(pmcid, preflight["prefix"], preflight["metadata"],
@@ -435,7 +467,7 @@ def run_bone_diagnosis(config: DiagnosisConfig, task: str, run_dir: Path, *, res
                                 evicted_docs = {k for c in evicted for k in c["document_keys"]}
                                 state["blocked_documents"] = sorted(_close_document_keys(
                                     set(state["blocked_documents"]) | set(keys) | evicted_docs,
-                                    state.get("document_groups", []),
+                                    _all_document_groups(state),
                                 ))
                                 state["accepted"] = [c for c in state["accepted"] if c["case_id"] not in collisions]
                                 raise ValueError("duplicate_image_connected_case_quarantined")

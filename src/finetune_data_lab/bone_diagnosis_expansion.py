@@ -10,8 +10,8 @@ from pydantic import Field, model_validator
 from typing import Literal
 import yaml
 from .bone_diagnosis import (DiagnosisConfig, DiagnosisFetcher, ReusingFetcher, DurableInference,
-    split_targets, original_keys, partition_conflict, _apply_document_gate, _close_document_keys,
-    _record_bytes_overlap, _checkpoint, _load_state, _extract_case)
+    split_targets, original_keys, partition_conflict, _all_document_groups, _preflight_document_groups,
+    _apply_document_gate, _close_document_keys, _record_bytes_overlap, _checkpoint, _load_state, _extract_case)
 from .case_diagnosis import (VERSION, SPLITS, source_payload, export_diagnosis, verify_diagnosis_export, sha, rows)
 from .diagnosis_sources import (preflight_pmc_document, assemble_single_case, inspect_single_case,
     predownload_screen, VERSION as SOURCE_VERSION, SECTION_VERSION)
@@ -275,6 +275,12 @@ def prior_state(chain):
                     blocked_pixels |= extra_pixels
                     changed = True
     # Fail closed only when a retained accepted case participates in a conflict or blocklist.
+    _validate_retained_accepted(cases, pixels, documents, blocked_pixels, blocked_documents)
+    return cases, pixels, documents, sorted(blocked_pixels), sorted(blocked_documents)
+
+
+def _validate_retained_accepted(cases, pixels, documents, blocked_pixels, blocked_documents):
+    """Fail closed when any retained accepted case conflicts with document/pixel ledgers or blocklists."""
     accepted_pixels = {}
     accepted_docs = {}
     for case in cases:
@@ -296,7 +302,6 @@ def prior_state(chain):
                 raise ValueError("Parent collected pixel alias requires quarantine")
             if key in pixels and pixels[key] != case_pmcid:
                 raise ValueError("Parent collected pixel alias requires quarantine")
-    return cases, pixels, documents, sorted(blocked_pixels), sorted(blocked_documents)
 
 
 def load_config(path):
@@ -378,25 +383,22 @@ def expand_bone_diagnosis(config: ExpansionConfig, task: str, run_dir: Path, *, 
                     state["seen_pixels"].setdefault(key, value)
                 for key, value in inherited_documents.items():
                     state["seen_documents"].setdefault(key, value)
-                for group in inherited_document_groups:
+                for group in (*inherited_document_groups, *_preflight_document_groups(run_dir)):
                     if group not in state["document_groups"]:
                         state["document_groups"].append(group)
                 state["blocked_pixels"] = sorted(set(state["blocked_pixels"]) | set(inherited_blocked_pixels))
                 merged_blocked_docs = _close_document_keys(
                     set(state["blocked_documents"]) | set(inherited_blocked_documents),
-                    [*state["document_groups"], *(c["document_keys"] for c in state["accepted"])],
+                    _all_document_groups(state),
                 )
                 state["blocked_documents"] = sorted(merged_blocked_docs)
-                for case in state["accepted"]:
-                    case_pmcid = case["record"]["metadata"]["pmcid"]
-                    if set(case["document_keys"]) & merged_blocked_docs:
-                        raise ValueError("Parent original document cross-partition conflict")
-                    for image in case["record"]["images"]:
-                        key = inspect_image(image["path"], image["sha256"])["pixel_sha256"]
-                        if key in state["blocked_pixels"]:
-                            raise ValueError("Parent collected pixel alias requires quarantine")
-                        if key in state["seen_pixels"] and state["seen_pixels"][key] != case_pmcid:
-                            raise ValueError("Parent collected pixel alias requires quarantine")
+                _validate_retained_accepted(
+                    state["accepted"],
+                    state["seen_pixels"],
+                    state["seen_documents"],
+                    set(state["blocked_pixels"]),
+                    merged_blocked_docs,
+                )
             queue = read_json(run_dir / "candidate-queue.json")["assignments"]
             if queue != continuation_queue(selection, config, chain) or state["fingerprint"] != invocation["fingerprint"]:
                 raise ValueError("Diagnosis frozen queue changed")
@@ -432,9 +434,14 @@ def expand_bone_diagnosis(config: ExpansionConfig, task: str, run_dir: Path, *, 
                                 allowed_licenses=config.allowed_licenses, output_root=run_dir / "sources",
                                 version=config.source_contract)
                             write_json(run_dir / "preflights" / (pmcid + ".json"), preflight)
-                            if preflight["status"] != "preflight_passed":
-                                raise ValueError("preflight:" + ",".join(r["reason"] for r in preflight["reasons"]))
                             keys = original_keys(preflight)
+                            if preflight["status"] != "preflight_passed":
+                                try:
+                                    _apply_document_gate(state, pmcid, split, keys, selection)
+                                except ValueError as exc:
+                                    if str(exc) != "duplicate_original_document_group":
+                                        raise
+                                raise ValueError("preflight:" + ",".join(r["reason"] for r in preflight["reasons"]))
                             _apply_document_gate(state, pmcid, split, keys, selection)
                             raw_path = Path(preflight["original_xml_path"])
                             raw = raw_path.read_bytes()
@@ -467,7 +474,7 @@ def expand_bone_diagnosis(config: ExpansionConfig, task: str, run_dir: Path, *, 
                                 evicted_docs = {k for c in evicted for k in c["document_keys"]}
                                 state["blocked_documents"] = sorted(_close_document_keys(
                                     set(state["blocked_documents"]) | set(keys) | evicted_docs,
-                                    state.get("document_groups", []),
+                                    _all_document_groups(state),
                                 ))
                                 state["accepted"] = [c for c in state["accepted"] if c["record"]["metadata"]["pmcid"] not in collisions]
                                 raise ValueError("duplicate_image_connected_case_quarantined")

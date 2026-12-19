@@ -237,16 +237,17 @@ def _rederive(root: Path, metadata: dict) -> tuple[list[dict], list[dict], dict]
         raise ValueError("Detection benchmark fingerprint differs")
     if benchmark is not None:
         from .source_isolation import reserved_bytes
-        known_bytes = reserved_bytes(benchmark)
-        known_pixels = {image["pixel_sha256"] for image in benchmark["images"]}
+        known_bytes = {h.strip().lower() for h in reserved_bytes(benchmark) if isinstance(h, str) and h.strip()}
+        known_pixels = {image["pixel_sha256"].strip().lower() for image in benchmark["images"]
+                        if isinstance(image.get("pixel_sha256"), str) and image["pixel_sha256"].strip()}
         def _row_overlaps_eval(row):
             image = row.get("image") if isinstance(row, dict) else None
             integrity = image.get("integrity") if isinstance(image, dict) else None
             if not isinstance(integrity, dict):
                 return False
             sha_val, pix_val = integrity.get("sha256"), integrity.get("pixel_sha256")
-            return ((isinstance(sha_val, str) and sha_val in known_bytes)
-                    or (isinstance(pix_val, str) and pix_val in known_pixels))
+            return ((isinstance(sha_val, str) and sha_val.strip().lower() in known_bytes)
+                    or (isinstance(pix_val, str) and pix_val.strip().lower() in known_pixels))
         if any(_row_overlaps_eval(row) for row in originals):
             raise ValueError("Detection complete original source group overlaps evaluation identities")
     chosen = core.select_positive_samples(parent_samples, parent_records, positive_target, seed)

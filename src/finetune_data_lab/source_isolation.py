@@ -77,15 +77,17 @@ def partition_sources(raw: list[EvidenceRecord], clean: list[EvidenceRecord], se
         if not admitted.intersection(ids):
             continue
         if protected:
-            protected_lower = {h.lower() for h in protected if isinstance(h, str)}
-            originals = {image.sha256.lower() for row in members for image in row.images
-                         if isinstance(image.sha256, str)}
+            protected_lower = {h.strip().lower() for h in protected if isinstance(h, str) and h.strip()}
+            originals = {image.sha256.strip().lower() for row in members for image in row.images
+                         if isinstance(image.sha256, str) and image.sha256.strip()}
             for row in members:
                 provenance = row.metadata.get("image_provenance")
-                if isinstance(provenance, list):
+                if isinstance(provenance, (list, tuple)):
                     for item in provenance:
                         if isinstance(item, dict) and isinstance(item.get("original_sha256"), str):
-                            originals.add(item["original_sha256"].lower())
+                            val = item["original_sha256"].strip().lower()
+                            if val:
+                                originals.add(val)
             matches = sorted(originals & protected_lower)
             if matches:
                 excluded.append({"stage": "benchmark_exclusion", "reason": "benchmark_connected_group",

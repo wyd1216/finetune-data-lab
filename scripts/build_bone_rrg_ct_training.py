@@ -498,7 +498,10 @@ def verify(publish, datasets, metadata, *, run_root=None):
                 and [v["phase"] for v in label["volumes"]] == [v["phase"] for v in source["source_volumes"]]
                 and receipt["study_id"] == exam,
                 "Wrong CT phase, exam or image binding")
-        require(not denied_hashes & {v["sha256"] for v in label["volumes"]},
+        denied_lower = {h.strip().lower() for h in denied_hashes if isinstance(h, str) and h.strip()}
+        require(all(isinstance(v.get("sha256"), str) for v in label["volumes"]),
+                "Wrong CT phase, exam or image binding: missing image hash")
+        require(not denied_lower & {v["sha256"].strip().lower() for v in label["volumes"]},
                 "Wrong CT phase, exam or image binding: denied image hash")
         phase_order(source | {"images": row["images"]}, receipt)
     return {"status": "passed", "ct_exams_replayed": len(reports), "heldout_overlap": 0,

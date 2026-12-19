@@ -128,6 +128,7 @@ def _view(trial, scratch, *, question):
         raise ValueError("Only clean one-image evaluation examples are supported")
     cases, view_trl, view_factory, copies = [], [], [], []
     used_images = set()
+    used_shas = set()
     for index, (sample, trow, frow) in enumerate(zip(samples, trl, factory, strict=True)):
         paths = sample.get("images")
         if (sample.get("split") != "development_evaluation_only" or sample.get("training_eligible") is not False
@@ -144,10 +145,11 @@ def _view(trial, scratch, *, question):
             raise ValueError("Eval adapter order, image, question or answer differs")
         source = _contained(trial, paths[0])
         resolved_source = source.resolve()
-        if resolved_source in used_images:
+        source_sha = _sha(source)
+        if resolved_source in used_images or source_sha in used_shas:
             raise ValueError("Only clean one-image evaluation examples are supported")
         used_images.add(resolved_source)
-        source_sha = _sha(source)
+        used_shas.add(source_sha)
         if not isinstance(sample.get("image_sha256"), str) or source_sha != sample["image_sha256"]:
             raise ValueError("Clean image bytes differ from accepted identity")
         with Image.open(source) as image:
@@ -262,6 +264,8 @@ def _worker(framework, source, reference, trial, processor_path, receipt_path, s
             or any(p.is_symlink() for p in (receipt_abs, *receipt_abs.parents))):
         raise ValueError("Worker receipt path contains a symlink")
     receipt = json.loads(receipt_path.read_text())
+    if not isinstance(receipt, dict):
+        raise ValueError("Worker receipt must be an object")
     receipt_sha256 = _sha(receipt_path)
     if (type(batch_size) is not int or batch_size < 1
             or receipt.get("version") != VERSION or receipt.get("purpose") != "evaluation_only"

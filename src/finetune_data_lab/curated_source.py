@@ -272,23 +272,24 @@ def load_btxrd_quality_index(index: Path, *, benchmark_manifest: dict | None = N
     blocked = False
     if benchmark_manifest is not None:
         # Validates images, raw_images, and undecodable_images even if all source rows were quarantined.
-        protected = reserved_bytes(benchmark_manifest)
+        protected = {h.strip().lower() for h in reserved_bytes(benchmark_manifest) if isinstance(h, str) and h.strip()}
         # The complete cohort participates before eligible filtering. Unsupported-format
         # or undecodable originals still conservatively exclude the entire BTXRD group.
         cohort = [_record(row, source, source_manifest, source_ref, index_sha, files) for row in decisions.values()
                   if isinstance(row.get('image'), dict) and row['image'].get('valid') is True]
         retained, excluded = exclude_benchmark_groups(cohort, benchmark_manifest)
         blocked = bool(cohort) and not retained
-        benchmark_pixels = {item['pixel_sha256'] for item in benchmark_manifest['images']}
+        benchmark_pixels = {item['pixel_sha256'].strip().lower() for item in benchmark_manifest['images']
+                            if isinstance(item.get('pixel_sha256'), str) and item['pixel_sha256'].strip()}
         row_bytes, row_pixels = set(), set()
         for row in decisions.values():
             image = row.get('image')
             integrity = image.get('integrity') if isinstance(image, dict) else None
             if isinstance(integrity, dict):
-                if isinstance(integrity.get('sha256'), str):
-                    row_bytes.add(integrity['sha256'])
-                if isinstance(integrity.get('pixel_sha256'), str):
-                    row_pixels.add(integrity['pixel_sha256'])
+                if isinstance(integrity.get('sha256'), str) and integrity['sha256'].strip():
+                    row_bytes.add(integrity['sha256'].strip().lower())
+                if isinstance(integrity.get('pixel_sha256'), str) and integrity['pixel_sha256'].strip():
+                    row_pixels.add(integrity['pixel_sha256'].strip().lower())
         matched_bytes = sorted(row_bytes & protected)
         matched_pixels = sorted(row_pixels & benchmark_pixels)
         if matched_bytes or matched_pixels:
