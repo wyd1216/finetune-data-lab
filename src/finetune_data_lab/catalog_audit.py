@@ -27,9 +27,49 @@ from .storage import digest, read_json
 
 VERSION = "catalog-audit-1"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_PMC_PATH = re.compile(r"/articles/(PMC[0-9]+)/?", re.I)
-_PMC_PREFIX = re.compile(r"^pmcid?:(PMC[0-9]+)(?::|$)", re.I)
+_PMC_ARTICLE_PATH = re.compile(r"^/articles/(PMC[0-9]+)(?:/|$)", re.I)
+_LEGACY_PMC_ARTICLE_PATH = re.compile(r"^/pmc/articles/(PMC[0-9]+)(?:/|$)", re.I)
+_PMC_PREFIX = re.compile(r"^pmc(?:id)?:\s*(PMC[0-9]+)(?::|$)", re.I)
 _TRAIN_PURPOSES = frozenset({"train", "training", "train_only"})
+_EVAL_PURPOSES_LOWER = frozenset(p.lower() for p in EVALUATION_PURPOSES)
+_EVAL_CONTEXT_TOKENS = frozenset({"benchmark", "evaluation", "eval", "holdout", "calibration", "pretraining"})
+_NEGATED_TRAIN_PHRASES = (
+    re.compile(r"(?:^|[^a-z0-9])(?:non|no|not|without|post)[\s_-]+(?:for[\s_-]+)?train(?:ing|only)?(?:$|[^a-z0-9])"),
+    re.compile(r"(?:^|[^a-z0-9])pre[\s_-]+training(?:$|[^a-z0-9])"),
+)
+_PUBLIC_ERROR_CODES = frozenset({
+    "conflicting_manifest_pins",
+    "duplicate_qa_source_id",
+    "escaped_path",
+    "image_pin_mismatch",
+    "index_receipt_study_mismatch",
+    "index_split_digest_mismatch",
+    "invalid_index_audit",
+    "invalid_index_pins",
+    "invalid_index_receipt",
+    "invalid_jsonl_row",
+    "invalid_manifest_object",
+    "invalid_manifest_pins",
+    "invalid_member_pin",
+    "invalid_qa_image_entry",
+    "invalid_qa_images",
+    "invalid_qa_source_id",
+    "invalid_split_name",
+    "member_digest_mismatch",
+    "missing_index_audit",
+    "missing_member_file",
+    "missing_qa_evidence_ref",
+    "missing_qa_tables",
+    "missing_record_images",
+    "missing_xr_accepted",
+    "partition_split_mismatch",
+    "symlink_path",
+    "unpinned_record_image",
+    "unsafe_member_path",
+    "unsupported_index_layout",
+    "unsupported_manifest_layout",
+    "unverifiable_index_member",
+})
 _NIFTI_SUFFIXES = (".nii", ".nii.gz")
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
 
@@ -39,14 +79,28 @@ def _is_sha256(value: object) -> bool:
 
 
 def _is_eval_purpose(value: object) -> bool:
-    return isinstance(value, str) and (value in EVALUATION_PURPOSES or value.endswith("_evaluation_only"))
+    if not isinstance(value, str):
+        return False
+    lowered = value.strip().lower()
+    return lowered in _EVAL_PURPOSES_LOWER or lowered.endswith("_evaluation_only")
 
 
 def _is_train_purpose(value: object) -> bool:
     if not isinstance(value, str) or _is_eval_purpose(value):
         return False
     lowered = value.strip().lower()
-    return lowered in _TRAIN_PURPOSES or lowered.startswith("train_only") or "training" in lowered
+    if lowered in _TRAIN_PURPOSES:
+        return True
+    if any(pattern.search(lowered) for pattern in _NEGATED_TRAIN_PHRASES):
+        return False
+    if lowered.startswith("train_only"):
+        return True
+    tokens = [tok for tok in re.split(r"[^a-z0-9]+", lowered) if tok]
+    if any(tok in _EVAL_CONTEXT_TOKENS for tok in tokens):
+        return False
+    if "training" in tokens:
+        return True
+    return any(tokens[i] == "train" and tokens[i + 1] == "only" for i in range(len(tokens) - 1))
 
 
 def _safe_child(base: Path, base_resolved: Path, relative: object, *, error_code: str) -> Path:
@@ -78,26 +132,40 @@ def _read_jsonl_strict(path: Path) -> list[dict]:
     return items
 
 
+def _collect_doc_tokens(value: object, tokens: list[object]) -> None:
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _collect_doc_tokens(item, tokens)
+        return
+    if not isinstance(value, str):
+        return
+    text = value.strip()
+    if not text:
+        return
+    tokens.append(text)
+    match = _PMC_PREFIX.match(text)
+    if match:
+        tokens.append(match.group(1))
+    if text.lower().startswith(("http://", "https://")):
+        try:
+            parsed = urlsplit(text)
+        except ValueError:
+            return
+        host = (parsed.hostname or "").lower()
+        if host == "pmc.ncbi.nlm.nih.gov":
+            article = _PMC_ARTICLE_PATH.match(parsed.path)
+            if article:
+                tokens.append(article.group(1))
+        elif host == "www.ncbi.nlm.nih.gov":
+            article = _LEGACY_PMC_ARTICLE_PATH.match(parsed.path)
+            if article:
+                tokens.append(article.group(1))
+
+
 def _extract_doc_keys(*values: object) -> set[str]:
     tokens: list[object] = []
     for value in values:
-        if isinstance(value, (list, tuple)):
-            tokens.extend(value)
-        elif isinstance(value, str):
-            text = value.strip()
-            tokens.append(text)
-            match = _PMC_PREFIX.match(text)
-            if match:
-                tokens.append(match.group(1))
-            if text.lower().startswith(("http://", "https://")):
-                try:
-                    parsed = urlsplit(text)
-                except ValueError:
-                    continue
-                if parsed.hostname and "pmc.ncbi.nlm.nih.gov" in parsed.hostname.lower():
-                    article = _PMC_PATH.search(parsed.path)
-                    if article:
-                        tokens.append(article.group(1))
+        _collect_doc_tokens(value, tokens)
     return set(canonical_document_keys(*tokens))
 
 
@@ -246,6 +314,7 @@ def _load_qa_buckets(
     pixel_candidates: dict[str, Path],
     nifti_seen: set[str],
     *,
+    asset_index: int,
     eval_declared: bool,
     pixels: bool,
 ) -> dict[str, int]:
@@ -256,6 +325,8 @@ def _load_qa_buckets(
         sid = row.get("id")
         if not isinstance(sid, str) or not sid:
             raise ValueError("invalid_qa_source_id")
+        if sid in sources:
+            raise ValueError("duplicate_qa_source_id")
         sources[sid] = row
     split_counts: Counter[str] = Counter()
     for row in _read_jsonl_strict(verified_paths["accepted.jsonl"]):
@@ -268,9 +339,14 @@ def _load_qa_buckets(
         if src is None:
             raise ValueError("missing_qa_evidence_ref")
         meta = src.get("metadata") if isinstance(src.get("metadata"), dict) else {}
-        src_name = src.get("source") if isinstance(src.get("source"), str) else "qa"
-        dataset_name = meta.get("dataset") if isinstance(meta.get("dataset"), str) else None
-        fallback_ns = f"qa.{src_name}.{dataset_name}" if dataset_name else f"qa.{src_name}"
+        raw_source = src.get("source")
+        src_name = raw_source.strip() if isinstance(raw_source, str) and raw_source.strip() else None
+        raw_dataset = meta.get("dataset")
+        dataset_name = raw_dataset.strip() if isinstance(raw_dataset, str) and raw_dataset.strip() else None
+        if src_name is not None:
+            fallback_ns = f"qa.{src_name}.{dataset_name}" if dataset_name else f"qa.{src_name}"
+        else:
+            fallback_ns = f"qa.asset{asset_index}"
         patient = _normalize_patient(src.get("patient_id"), None, fallback_ns)
         if patient is not None:
             bucket.patients.add(patient[1])
@@ -279,9 +355,11 @@ def _load_qa_buckets(
         if exam is not None:
             bucket.exams.add(exam)
         docs = _extract_doc_keys(
+            meta.get("global_document_keys"),
             meta.get("document_keys"),
             meta.get("pmcid"),
             meta.get("doi"),
+            src.get("group_id"),
             src.get("source_id"),
             src.get("url"),
         )
@@ -330,7 +408,15 @@ def _load_xr_buckets(
         exam = _normalize_exam(row.get("exam_id"), patient_ns, None, schema)
         if exam is not None:
             bucket.exams.add(exam)
-        bucket.documents.update(_extract_doc_keys(row.get("doi"), row.get("pmcid"), row.get("source_id"), row.get("url")))
+        bucket.documents.update(_extract_doc_keys(
+            row.get("global_document_keys"),
+            row.get("document_keys"),
+            row.get("group_id"),
+            row.get("doi"),
+            row.get("pmcid"),
+            row.get("source_id"),
+            row.get("url"),
+        ))
         refs = record_images(row)
         if not refs:
             raise ValueError("missing_record_images")
@@ -386,7 +472,8 @@ def _load_split_jsonl_buckets(
                 raise ValueError("partition_split_mismatch")
             split_counts[split] += 1
             bucket = eval_bucket if (eval_declared or split in ("validation", "test")) else train_bucket
-            raw_patient = row.get("patient_id") if "patient_id" in row else row.get("patient_group")
+            pid = row.get("patient_id")
+            raw_patient = pid if (pid is not None and (not isinstance(pid, str) or pid.strip())) else row.get("patient_group")
             patient = _normalize_patient(raw_patient, family, fallback_ns)
             if patient is not None:
                 bucket.patients.add(patient[1])
@@ -397,6 +484,7 @@ def _load_split_jsonl_buckets(
             src_info = row.get("source") if isinstance(row.get("source"), dict) else {}
             meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
             bucket.documents.update(_extract_doc_keys(
+                row.get("global_document_keys"),
                 row.get("document_keys"),
                 row.get("doi"),
                 row.get("pmcid"),
@@ -407,6 +495,7 @@ def _load_split_jsonl_buckets(
                 src_info.get("source_url"),
                 src_info.get("doi"),
                 src_info.get("pmcid"),
+                meta.get("global_document_keys"),
                 meta.get("document_keys"),
                 meta.get("doi"),
                 meta.get("pmcid"),
@@ -466,7 +555,8 @@ def _load_index_sha_buckets(
                 raise ValueError("partition_split_mismatch")
             split_counts[split] += 1
             bucket = eval_bucket if (eval_declared or split in ("validation", "test")) else train_bucket
-            raw_patient = row.get("patient_id") if "patient_id" in row else row.get("patient_group")
+            pid = row.get("patient_id")
+            raw_patient = pid if (pid is not None and (not isinstance(pid, str) or pid.strip())) else row.get("patient_group")
             patient = _normalize_patient(raw_patient, family, fallback_ns)
             if patient is not None:
                 bucket.patients.add(patient[1])
@@ -475,6 +565,7 @@ def _load_index_sha_buckets(
             if exam is not None:
                 bucket.exams.add(exam)
             bucket.documents.update(_extract_doc_keys(
+                row.get("global_document_keys"),
                 row.get("document_keys"),
                 row.get("doi"),
                 row.get("pmcid"),
@@ -482,6 +573,8 @@ def _load_index_sha_buckets(
                 row.get("url"),
             ))
             refs = record_images(row)
+            if not refs:
+                raise ValueError("missing_record_images")
             for rel in refs:
                 img_path = _safe_child(asset_dir, asset_resolved, rel, error_code="unsafe_member_path")
                 receipt_rel = (Path(rel).parent / "receipt.json").as_posix()
@@ -491,7 +584,9 @@ def _load_index_sha_buckets(
                 receipt = read_json(receipt_path)
                 if not isinstance(receipt, dict) or not isinstance(receipt.get("files"), dict):
                     raise ValueError("invalid_index_receipt")
-                if exam_raw and receipt.get("study_id") not in (None, exam_raw):
+                receipt_study = receipt.get("study_id")
+                if (not isinstance(exam_raw, str) or not exam_raw.strip()
+                        or not isinstance(receipt_study, str) or receipt_study != exam_raw):
                     raise ValueError("index_receipt_study_mismatch")
                 pin = _pin_digest(receipt["files"].get(img_path.name))
                 if pin is None or file_sha(img_path) != pin:
@@ -543,12 +638,17 @@ def audit_catalog(catalog_path: Path, *, pixels: bool = False, workers: int | No
     pixel_candidates: dict[str, Path] = {}
     nifti_seen: set[str] = set()
     purpose_counter: Counter[str] = Counter()
+    seen_asset_dirs: set[Path] = set()
 
     for idx, entry in enumerate(assets):
         if not isinstance(entry, dict):
             raise ValueError("Invalid catalog asset entry")
         raw_path = entry.get("path")
         asset_dir = _safe_child(data_root, data_root, raw_path, error_code="unsafe_asset_path")
+        canonical_asset_dir = asset_dir.resolve(strict=False)
+        if canonical_asset_dir in seen_asset_dirs:
+            raise ValueError("Duplicate catalog asset path")
+        seen_asset_dirs.add(canonical_asset_dir)
         rel_path = raw_path
         rel_name = Path(rel_path).name
         if not asset_dir.exists():
@@ -610,7 +710,7 @@ def audit_catalog(catalog_path: Path, *, pixels: bool = False, workers: int | No
                 split_counts = _load_qa_buckets(
                     asset_dir, asset_resolved, pins, verified_paths,
                     train_bucket, eval_bucket, pixel_candidates, nifti_seen,
-                    eval_declared=eval_declared, pixels=pixels,
+                    asset_index=idx, eval_declared=eval_declared, pixels=pixels,
                 )
             elif schema in XR_SCHEMAS:
                 split_counts = _load_xr_buckets(
@@ -624,7 +724,8 @@ def audit_catalog(catalog_path: Path, *, pixels: bool = False, workers: int | No
                     eval_declared=eval_declared, pixels=pixels,
                 )
         except ValueError as exc:
-            reason = str(exc) if re.fullmatch(r"[a-z0-9_]+", str(exc)) else "invalid_manifest_or_record"
+            error_code = str(exc)
+            reason = error_code if error_code in _PUBLIC_ERROR_CODES else "invalid_manifest_or_record"
             unverifiable_assets.append({"asset_index": idx, "reason": reason})
             continue
         except (OSError, KeyError, TypeError, IndexError, AttributeError):

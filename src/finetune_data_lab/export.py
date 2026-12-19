@@ -1327,10 +1327,26 @@ def _contained_nonsymlink(root: Path, root_resolved: Path, relative: str) -> Pat
         current = current / part
         if current.is_symlink():
             raise ValueError(f"artifact escapes package via symlink: {relative}")
+    if not current.exists() and not current.is_symlink():
+        raise ValueError(f"artifact escapes package or is missing: {relative}")
     resolved = current.resolve(strict=True)
     if not resolved.is_relative_to(root_resolved) or not resolved.is_file():
         raise ValueError(f"artifact escapes package or is missing: {relative}")
     return current
+
+
+def _validate_output_outside_package(package_path: Path, package_resolved: Path, out_path: Path) -> None:
+    package_abs = Path(os.path.abspath(package_path))
+    out_abs = Path(os.path.abspath(out_path))
+    # Block lexical placement inside the package (including outward or dangling symlinks residing in package).
+    for root in (package_abs, package_resolved):
+        if out_abs == root or out_abs.is_relative_to(root):
+            raise ValueError("output_path must be outside the immutable package")
+    # Block external symlink aliases whose resolved path or ancestor lands inside the package.
+    for candidate in (out_abs, *out_abs.parents):
+        resolved = candidate.resolve(strict=False)
+        if resolved == package_resolved or resolved.is_relative_to(package_resolved):
+            raise ValueError("output_path must be outside the immutable package")
 
 
 def _extract_trl_text(messages: object, *, expected_role: str, expected_images: int) -> str:
@@ -1386,10 +1402,7 @@ def export_messages_view(
         raise ValueError("package path must be a non-symlink directory")
     package_resolved = package_path.resolve(strict=True)
     if output_path is not None:
-        out_path = Path(output_path)
-        out_resolved = out_path.resolve(strict=False)
-        if out_resolved == package_resolved or out_resolved.is_relative_to(package_resolved):
-            raise ValueError("output_path must be outside the immutable package")
+        _validate_output_outside_package(package_path, package_resolved, Path(output_path))
     trl_path = _contained_nonsymlink(package_path, package_resolved, f"trl/{split}.jsonl")
     raw_rows: list[dict] = []
     with trl_path.open(encoding="utf-8") as stream:

@@ -1147,3 +1147,271 @@ def test_extra_edge_cases_contracts_catalog_and_messages_view(tmp_path, capsys):
     with pytest.raises(ValueError, match="symlink"):
         export_messages_view(mv, "train")
 
+
+def _seal_qa_dir(root: Path):
+    manifest_path = root / "manifest.json"
+    manifest = read_json(manifest_path)
+    manifest["artifacts"] = {
+        p.relative_to(root).as_posix(): file_sha(p)
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and p != manifest_path
+    }
+    write_json(manifest_path, manifest)
+
+
+def test_iteration2_catalog_audit_doc_keys_and_host_checks(record_factory, tmp_path, capsys):
+    from finetune_data_lab.catalog_audit import _extract_doc_keys, _is_eval_purpose, _is_train_purpose
+
+    # Unit checks for pmc:/pmcid:/list/legacy URL/spoofed hosts
+    assert _extract_doc_keys("pmc:PMC00123") == {"pmcid:PMC123"}
+    assert _extract_doc_keys("pmc:PMC00123:fig1") == {"pmcid:PMC123"}
+    assert _extract_doc_keys("pmcid: PMC00123") == {"pmcid:PMC123"}
+    assert _extract_doc_keys(["pmcid:PMC00123", "pmc:PMC00456:F1"]) == {"pmcid:PMC123", "pmcid:PMC456"}
+    assert _extract_doc_keys(["https://pmc.ncbi.nlm.nih.gov/articles/PMC00789/"]) == {"pmcid:PMC789"}
+    assert _extract_doc_keys(["https://www.ncbi.nlm.nih.gov/pmc/articles/PMC00321/"]) == {"pmcid:PMC321"}
+    assert _extract_doc_keys("https://evil-pmc.ncbi.nlm.nih.gov.example.com/articles/PMC123/") == set()
+    assert _extract_doc_keys("https://pmc.ncbi.nlm.nih.gov.evil.invalid/articles/PMC123/") == set()
+
+    # Purpose classification checks (including underscore-bounded negated phrases)
+    assert _is_train_purpose("matched_train_only_rrg_sampling_experiment") is True
+    assert _is_train_purpose("conventional_ct_bone_findings_report_training_local_research") is True
+    assert _is_train_purpose("post_training_benchmark") is False
+    assert _is_train_purpose("non_training_evaluation") is False
+    assert _is_train_purpose("non_training_research") is False
+    assert _is_train_purpose("not_for_training") is False
+    assert _is_train_purpose("pretraining") is False
+    assert _is_train_purpose("pre_training_corpus") is False
+    assert _is_eval_purpose("Evaluation_Only") is True
+    assert _is_eval_purpose(" evaluation_only ") is True
+    assert _is_eval_purpose("Myeloma_Only_Evaluation") is True
+
+    # End-to-end QA metadata.global_document_keys & group_id="pmc:PMC..." vs holdout
+    d_doc = tmp_path / "doc-leak"
+    qa_tr = _make_qa_package(d_doc / "releases" / "qa-tr", record_factory("g1", split="train"))
+    src_path = qa_tr / "sources.jsonl"
+    src_row = read_json(src_path)
+    src_row["group_id"] = "pmc:PMC999999"
+    src_row["metadata"] = {"global_document_keys": ["pmcid:PMC999999", "doi:10.5555/real-qa-doi"]}
+    src_path.write_text(jsonl([src_row]), encoding="utf-8")
+    _seal_qa_dir(qa_tr)
+
+    h1, h1_row = _make_bone_3d_holdout(d_doc / "benchmarks" / "h1", patient_id="CancerVerse:A", exam_id="A", volume_bytes=b"h1")
+    h1_row["global_document_keys"] = ["pmcid:PMC999999"]
+    (h1 / "validation.jsonl").write_text(jsonl([h1_row]), encoding="utf-8")
+    (h1 / "accepted.jsonl").write_text(jsonl([h1_row]), encoding="utf-8")
+    _seal_contract(h1, {"contract": "bone-rrg-3d-holdout-2", "scope": "local_noncommercial_evaluation",
+                        "counts": {"train": 0, "validation": 1, "test": 0}})
+
+    h2, h2_row = _make_bone_3d_holdout(d_doc / "benchmarks" / "h2", patient_id="CancerVerse:B", exam_id="B", volume_bytes=b"h2")
+    h2_row["source_id"] = "pmc:PMC999999:fig1"
+    (h2 / "validation.jsonl").write_text(jsonl([h2_row]), encoding="utf-8")
+    (h2 / "accepted.jsonl").write_text(jsonl([h2_row]), encoding="utf-8")
+    _seal_contract(h2, {"contract": "bone-rrg-3d-holdout-2", "scope": "local_noncommercial_evaluation",
+                        "counts": {"train": 0, "validation": 1, "test": 0}})
+
+    cat_doc = d_doc / "catalog.json"
+    write_json(cat_doc, {"assets": [
+        {"path": "releases/qa-tr", "purpose": "matched_train_only_rrg_sampling_experiment",
+         "manifest_sha256": file_sha(qa_tr / "manifest.json")},
+        {"path": "benchmarks/h1", "purpose": "Evaluation_Only", "manifest_sha256": file_sha(h1 / "manifest.json")},
+        {"path": "benchmarks/h2", "purpose": " evaluation_only ", "manifest_sha256": file_sha(h2 / "manifest.json")},
+    ]})
+    assert cli_main(["audit-catalog", str(cat_doc)]) == 2
+    res = json.loads(capsys.readouterr().out)
+    assert res["summary"]["cross_purpose_leak_pairs"] == 2
+    assert res["summary"]["leak_counts_by_kind"]["document"] == 2
+
+    # group_id-only leak (no global_document_keys) + spoofed PMC host produces zero leaks
+    d_grp = tmp_path / "grp-spoof"
+    qa_grp = _make_qa_package(d_grp / "releases" / "qa-grp", record_factory("g2", split="train"))
+    g_src = read_json(qa_grp / "sources.jsonl")
+    g_src["group_id"] = "pmc:PMC888888"
+    g_src["metadata"] = {}
+    (qa_grp / "sources.jsonl").write_text(jsonl([g_src]), encoding="utf-8")
+    _seal_qa_dir(qa_grp)
+
+    h_leg, h_leg_row = _make_bone_3d_holdout(d_grp / "benchmarks" / "h-leg", patient_id="CancerVerse:L", exam_id="L", volume_bytes=b"hl")
+    h_leg_row["url"] = "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC888888/"
+    (h_leg / "validation.jsonl").write_text(jsonl([h_leg_row]), encoding="utf-8")
+    (h_leg / "accepted.jsonl").write_text(jsonl([h_leg_row]), encoding="utf-8")
+    _seal_contract(h_leg, {"contract": "bone-rrg-3d-holdout-2", "scope": "local_noncommercial_evaluation",
+                           "counts": {"train": 0, "validation": 1, "test": 0}})
+
+    h_spoof, h_spoof_row = _make_bone_3d_holdout(d_grp / "benchmarks" / "h-spoof", patient_id="CancerVerse:S", exam_id="S", volume_bytes=b"hs")
+    h_spoof_row["url"] = "https://evil-pmc.ncbi.nlm.nih.gov.example.com/articles/PMC888888/"
+    (h_spoof / "validation.jsonl").write_text(jsonl([h_spoof_row]), encoding="utf-8")
+    (h_spoof / "accepted.jsonl").write_text(jsonl([h_spoof_row]), encoding="utf-8")
+    _seal_contract(h_spoof, {"contract": "bone-rrg-3d-holdout-2", "scope": "local_noncommercial_evaluation",
+                             "counts": {"train": 0, "validation": 1, "test": 0}})
+
+    cat_grp = d_grp / "catalog.json"
+    write_json(cat_grp, {"assets": [
+        {"path": "releases/qa-grp", "purpose": "training", "manifest_sha256": file_sha(qa_grp / "manifest.json")},
+        {"path": "benchmarks/h-leg", "purpose": "post_training_benchmark", "manifest_sha256": file_sha(h_leg / "manifest.json")},
+        {"path": "benchmarks/h-spoof", "purpose": "evaluation_only", "manifest_sha256": file_sha(h_spoof / "manifest.json")},
+    ]})
+    assert cli_main(["audit-catalog", str(cat_grp)]) == 2
+    res_grp = json.loads(capsys.readouterr().out)
+    assert res_grp["purpose_split_conflicts"] == []
+    assert res_grp["summary"]["cross_purpose_leak_pairs"] == 1
+    assert res_grp["cross_purpose_leaks"][0]["right_asset_index"] == 1
+
+
+def test_iteration2_catalog_dup_ids_petwb_null_patient_and_missing_source(record_factory, tmp_path, capsys):
+    # 1) Case/whitespace eval purpose with train rows triggers purpose_split_conflicts
+    d_ep = tmp_path / "eval-case"
+    tr_ep = _make_rrg_train_package(d_ep / "releases" / "tr-ep")
+    cat_ep = d_ep / "catalog.json"
+    write_json(cat_ep, {"assets": [
+        {"path": "releases/tr-ep", "purpose": "Evaluation_Only", "manifest_sha256": file_sha(tr_ep / "manifest.json")},
+    ]})
+    assert cli_main(["audit-catalog", str(cat_ep)]) == 2
+    assert json.loads(capsys.readouterr().out)["purpose_split_conflicts"]
+
+    # 2) Duplicate sources.jsonl id rejected -> unverifiable_assets exit 1
+    d_dup = tmp_path / "dup-src"
+    qa_dup = _make_qa_package(d_dup / "releases" / "qa-dup", record_factory("d1", split="train"))
+    src_row = read_json(qa_dup / "sources.jsonl")
+    clean_row = {**src_row, "patient_id": "CLEAN", "metadata": {}}
+    (qa_dup / "sources.jsonl").write_text(jsonl([src_row, clean_row]), encoding="utf-8")
+    _seal_qa_dir(qa_dup)
+    cat_dup = d_dup / "catalog.json"
+    write_json(cat_dup, {"assets": [
+        {"path": "releases/qa-dup", "purpose": "training", "manifest_sha256": file_sha(qa_dup / "manifest.json")},
+    ]})
+    assert cli_main(["audit-catalog", str(cat_dup)]) == 1
+    dup_res = json.loads(capsys.readouterr().out)
+    assert dup_res["unverifiable_assets"] == [{"asset_index": 0, "reason": "duplicate_qa_source_id"}]
+
+    # 3) Duplicate catalog asset path rejected (exit 1 sanitized stderr)
+    cat_dup_path = d_dup / "catalog-dup-path.json"
+    write_json(cat_dup_path, {"assets": [
+        {"path": "releases/qa-dup", "purpose": "training"},
+        {"path": "releases/qa-dup", "purpose": "training"},
+    ]})
+    with pytest.raises(ValueError, match="Duplicate"):
+        audit_catalog(cat_dup_path)
+    assert cli_main(["audit-catalog", str(cat_dup_path)]) == 1
+    assert "qa-dup" not in capsys.readouterr().err
+
+    # 4) petwb empty images: [] and receipt study_id=None rejected -> unverifiable_assets
+    d_pet = tmp_path / "pet-bad"
+    pet_empty = _make_petwb_index_asset(d_pet / "benchmarks" / "pet-empty")
+    erow = read_json(pet_empty / "validation.jsonl")
+    erow["images"] = []
+    (pet_empty / "validation.jsonl").write_text(jsonl([erow]), encoding="utf-8")
+    m_empty = read_json(pet_empty / "manifest.json")
+    m_empty["index_sha256"]["validation.jsonl"] = file_sha(pet_empty / "validation.jsonl")
+    write_json(pet_empty / "manifest.json", m_empty)
+
+    pet_null = _make_petwb_index_asset(d_pet / "benchmarks" / "pet-null-study")
+    rcpt = read_json(pet_null / "volumes" / "S900" / "receipt.json")
+    rcpt["study_id"] = None
+    write_json(pet_null / "volumes" / "S900" / "receipt.json", rcpt)
+
+    cat_pet = d_pet / "catalog.json"
+    write_json(cat_pet, {"assets": [
+        {"path": "benchmarks/pet-empty", "purpose": "evaluation_only"},
+        {"path": "benchmarks/pet-null-study", "purpose": "evaluation_only"},
+    ]})
+    assert cli_main(["audit-catalog", str(cat_pet)]) == 1
+    pet_res = json.loads(capsys.readouterr().out)
+    assert pet_res["unverifiable_assets"] == [
+        {"asset_index": 0, "reason": "missing_record_images"},
+        {"asset_index": 1, "reason": "index_receipt_study_mismatch"},
+    ]
+
+    # 5) patient_id: null falls back to patient_group
+    d_pg = tmp_path / "pg-null"
+    tr_pg = _make_rrg_train_package(
+        d_pg / "releases" / "tr-pg",
+        volume_bytes=b"pg1",
+        extra_fields={"patient_id": None, "patient_group": "graz:14825193:v2:patient:77"},
+    )
+    ev_pg, _ = _make_bone_3d_holdout(
+        d_pg / "benchmarks" / "ev-pg", patient_id="GRAZPEDWRI-DX:77", exam_id="E77", volume_bytes=b"pg2"
+    )
+    cat_pg = d_pg / "catalog.json"
+    write_json(cat_pg, {"assets": [
+        {"path": "releases/tr-pg", "purpose": "training", "manifest_sha256": file_sha(tr_pg / "manifest.json")},
+        {"path": "benchmarks/ev-pg", "purpose": "evaluation_only", "manifest_sha256": file_sha(ev_pg / "manifest.json")},
+    ]})
+    assert cli_main(["audit-catalog", str(cat_pg)]) == 2
+    assert json.loads(capsys.readouterr().out)["cross_purpose_leaks"][0]["shared_counts"]["patient"] == 1
+
+    # 6) Two unrelated QA packages omitting 'source' do NOT collide on raw exam_id="1"
+    d_ns = tmp_path / "no-src"
+    qa_a = _make_qa_package(d_ns / "releases" / "qa-a", record_factory("ns-a", split="train", source="srcA"))
+    sa = read_json(qa_a / "sources.jsonl")
+    sa.pop("source")
+    sa["exam_id"] = "1"
+    (qa_a / "sources.jsonl").write_text(jsonl([sa]), encoding="utf-8")
+    _seal_qa_dir(qa_a)
+    qa_b = _make_qa_package(d_ns / "benchmarks" / "qa-b", record_factory("ns-b", split="test", source="srcB"))
+    sb = read_json(qa_b / "sources.jsonl")
+    sb.pop("source")
+    sb["exam_id"] = "1"
+    (qa_b / "sources.jsonl").write_text(jsonl([sb]), encoding="utf-8")
+    _seal_qa_dir(qa_b)
+    cat_ns = d_ns / "catalog.json"
+    write_json(cat_ns, {"assets": [
+        {"path": "releases/qa-a", "purpose": "training", "manifest_sha256": file_sha(qa_a / "manifest.json")},
+        {"path": "benchmarks/qa-b", "purpose": "evaluation_only", "manifest_sha256": file_sha(qa_b / "manifest.json")},
+    ]})
+    assert cli_main(["audit-catalog", str(cat_ns)]) == 0
+    assert json.loads(capsys.readouterr().out)["summary"]["leak_counts_by_kind"]["exam"] == 0
+
+
+def test_iteration2_messages_view_outward_symlinks_and_btxrd_v3_hardening(record_factory, tmp_path):
+    # export_messages_view rejects existing & dangling outward symlinks residing inside package
+    pkg = _make_qa_package(tmp_path / "mv-pkg", record_factory("mv2", split="train"))
+    victim = tmp_path / "outside-victim.jsonl"
+    victim.write_text("KEEP_ME\n", encoding="utf-8")
+    (pkg / "escape_link.jsonl").symlink_to(victim)
+    with pytest.raises(ValueError, match="outside"):
+        export_messages_view(pkg, "train", output_path=pkg / "escape_link.jsonl")
+    assert victim.read_text(encoding="utf-8") == "KEEP_ME\n"
+
+    dangling_target = tmp_path / "must-not-exist.jsonl"
+    (pkg / "dangling_link.jsonl").symlink_to(dangling_target)
+    with pytest.raises(ValueError, match="outside"):
+        export_messages_view(pkg, "train", output_path=pkg / "dangling_link.jsonl")
+    assert not dangling_target.exists()
+
+    # Missing image raises ValueError (not FileNotFoundError echoing abs path)
+    miss_pkg = tmp_path / "mv-miss"
+    (miss_pkg / "trl").mkdir(parents=True)
+    (miss_pkg / "trl" / "train.jsonl").write_text(json.dumps({
+        "images": ["images/missing.png"],
+        "prompt": [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "q"}]}],
+        "completion": [{"role": "assistant", "content": [{"type": "text", "text": "a"}]}],
+    }) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="missing") as exc_info:
+        export_messages_view(miss_pkg, "train")
+    assert str(tmp_path) not in str(exc_info.value)
+
+    # btxrd_v3._verify_portable rejects omitted/empty pixel_sha256, invalid source_manifest_sha256, and FIFO
+    for bad_pixel in (None, ""):
+        v3_pix, m_pix = _make_btxrd_v3_package(tmp_path / f"v3-pix-{'none' if bad_pixel is None else 'empty'}")
+        ev = read_json(v3_pix / "evidence.jsonl")
+        if bad_pixel is None:
+            ev["image_identity"].pop("pixel_sha256")
+        else:
+            ev["image_identity"]["pixel_sha256"] = ""
+        (v3_pix / "evidence.jsonl").write_text(jsonl([ev]), encoding="utf-8")
+        _rehash_btxrd_v3(v3_pix, m_pix)
+        with pytest.raises(ValueError, match="image_identity"):
+            btxrd_v3.verify(v3_pix, portable=True)
+
+    v3_sm, m_sm = _make_btxrd_v3_package(tmp_path / "v3-bad-sm")
+    m_sm["source_manifest_sha256"] = "not-a-sha"
+    write_json(v3_sm / "manifest.json", m_sm)
+    with pytest.raises(ValueError, match="source_manifest_sha256"):
+        btxrd_v3.verify(v3_sm, portable=True)
+
+    v3_fifo, _ = _make_btxrd_v3_package(tmp_path / "v3-fifo")
+    os.mkfifo(v3_fifo / "rogue.pipe")
+    with pytest.raises(ValueError, match="non-regular"):
+        btxrd_v3.verify(v3_fifo, portable=True)
+
+

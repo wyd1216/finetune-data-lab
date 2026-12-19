@@ -5,6 +5,7 @@ import json
 import random
 import re
 import shutil
+import stat
 from collections import Counter
 from pathlib import Path
 
@@ -268,8 +269,14 @@ def _verify_portable(root: Path):
     require(not root.is_symlink() and root.is_dir(), "Unexpected v3 package path or symlink")
     root = root.resolve(strict=True)
     entries = list(root.rglob("*"))
-    require(not any(p.is_symlink() for p in entries), "Unexpected symlink in v3 package")
-    actual = {p.relative_to(root).as_posix() for p in entries if p.is_file()}
+    actual = set()
+    for entry in entries:
+        mode = entry.lstat().st_mode
+        require(not stat.S_ISLNK(mode), "Unexpected symlink in v3 package")
+        if stat.S_ISDIR(mode):
+            continue
+        require(stat.S_ISREG(mode), "Unexpected non-regular file in v3 package")
+        actual.add(entry.relative_to(root).as_posix())
     manifest_path = root / "manifest.json"
     require(manifest_path.is_file() and not manifest_path.is_symlink(), "Missing v3 manifest or unexpected symlink")
     manifest = read_json(manifest_path)
@@ -284,6 +291,16 @@ def _verify_portable(root: Path):
     source_pins = manifest["source_pins"]
     require(isinstance(source_pins, dict) and set(source_pins) == set(PINS)
             and all(_is_sha256(v) for v in source_pins.values()), "Invalid v3 source_pins")
+    require(_is_sha256(manifest["source_manifest_sha256"]), "Invalid v3 source_manifest_sha256")
+    require(isinstance(manifest["source_group"], str) and bool(manifest["source_group"].strip()),
+            "Invalid v3 source_group")
+    require(isinstance(manifest["license"], str) and bool(manifest["license"].strip()),
+            "Invalid v3 license")
+    evaluation_pins = manifest["evaluation_pins"]
+    require(isinstance(evaluation_pins, dict)
+            and all(isinstance(k, str) and bool(k.strip()) and _is_sha256(v)
+                    for k, v in evaluation_pins.items()),
+            "Invalid v3 evaluation_pins")
     require(manifest["status"] in ("partial", "complete"), "Invalid v3 manifest status")
     require(type(manifest["seed"]) is int and manifest["prompt_count"] == len(PROMPTS)
             and manifest["small_area_upper_exclusive"] == .01
@@ -327,15 +344,19 @@ def _verify_portable(root: Path):
         require(target == expected_target, "v3 accepted row differs from evidence derivation")
         require(ref.get("focus_index") == focus(ref) and ref.get("stratum") == stratum(ref),
                 "v3 evidence focus or stratum mismatch")
-        image = target["image"]
-        require(image in files and image not in seen_images
-                and files[image] == target["image_sha256"] == ref["image_identity"]["sha256"],
+        identity = ref.get("image_identity")
+        require(isinstance(identity, dict) and _is_sha256(identity.get("sha256"))
+                and _is_sha256(identity.get("pixel_sha256")), "Invalid v3 evidence image_identity")
+        require(isinstance(ref.get("image"), str) and bool(ref["image"].strip()),
+                "Invalid v3 evidence image path")
+        image = target.get("image")
+        require(isinstance(image, str) and image in files and image not in seen_images
+                and files[image] == target.get("image_sha256") == identity["sha256"],
                 "v3 image pin binding mismatch")
         seen_images.add(image)
-        pixel = ref["image_identity"].get("pixel_sha256")
-        if pixel is not None:
-            require(isinstance(pixel, str) and pixel not in seen_pixels, "Duplicate v3 pixel identity")
-            seen_pixels.add(pixel)
+        pixel = identity["pixel_sha256"]
+        require(pixel not in seen_pixels, "Duplicate v3 pixel identity")
+        seen_pixels.add(pixel)
         pool_by_id[sid] = ref
     require(set(files) == _REQUIRED_FILES | seen_images, "Unexpected unreferenced v3 image files")
     views = read_json(root / "views.json")
