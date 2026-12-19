@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from .claim_quality import (AcceptedClaimSample, CLAIM_QUALITY_VERSION, validate_claim_qa,
@@ -16,7 +17,7 @@ from .claim_quality import (AcceptedClaimSample, CLAIM_QUALITY_VERSION, validate
 from .models import AcceptedSample, EvidenceRecord, Judgment, SourceSupervisedSample, TaskSpec
 from .package_files import inventory
 from .quality import group_and_split, validate_qa
-from .rrg import REPORT_VERSIONS, XR_SCHEMAS, verify_report_release
+from .rrg import REPORT_VERSIONS, XR_SCHEMAS, release_version, verify_report_release
 from .source_isolation import verify_collection_groups
 
 SPLITS = ("train", "validation", "test")
@@ -1054,12 +1055,14 @@ def verify_export(output: Path) -> dict:
     """Verify file hashes, source isolation, both adapter schemas, and image loads."""
     output = Path(output).resolve()
     manifest = json.loads(_contained(output, "manifest.json").read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict) or not manifest or not isinstance(manifest.get("version", ""), str):
+    if not isinstance(manifest, dict) or not manifest:
         raise ValueError("invalid dataset manifest")
     schema_version = manifest.get("schema_version")
     if schema_version is not None and type(schema_version) not in (int, str):
         raise ValueError("unsupported dataset schema version")
-    if schema_version in XR_SCHEMAS or manifest.get("version", "").startswith(REPORT_VERSIONS):
+    if (schema_version in XR_SCHEMAS
+            or (("version" in manifest or "contract" in manifest)
+                and release_version(manifest).startswith(REPORT_VERSIONS))):
         return verify_report_release(output)
     if schema_version == "annotation-findings-1":
         from .annotation_findings import verify
@@ -1311,3 +1314,141 @@ def verify_export(output: Path) -> dict:
     return {"valid": True, "status": manifest["status"], "counts": counts,
             "schema_version": schema_version, "audit_verified": schema_version in {2, 3, 4, 5},
             "images_loaded": sum(len(s.images) for s in accepted)}
+
+
+def _contained_nonsymlink(root: Path, root_resolved: Path, relative: str) -> Path:
+    if not isinstance(relative, str) or not relative or "\x00" in relative or "\\" in relative:
+        raise ValueError(f"nonportable or unsafe artifact path: {relative}")
+    path = Path(relative)
+    if path.is_absolute() or ".." in path.parts or path.as_posix() != relative or relative == ".":
+        raise ValueError(f"nonportable or unsafe artifact path: {relative}")
+    current = root
+    for part in path.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"artifact escapes package via symlink: {relative}")
+    if not current.exists() and not current.is_symlink():
+        raise ValueError(f"artifact escapes package or is missing: {relative}")
+    resolved = current.resolve(strict=True)
+    if not resolved.is_relative_to(root_resolved) or not resolved.is_file():
+        raise ValueError(f"artifact escapes package or is missing: {relative}")
+    return current
+
+
+def _validate_output_outside_package(package_path: Path, package_resolved: Path, out_path: Path) -> None:
+    package_abs = Path(os.path.abspath(package_path))
+    out_abs = Path(os.path.abspath(out_path))
+    # Block lexical placement inside the package (including outward or dangling symlinks residing in package).
+    for root in (package_abs, package_resolved):
+        if out_abs == root or out_abs.is_relative_to(root):
+            raise ValueError("output_path must be outside the immutable package")
+    # Block external symlink aliases whose resolved path or ancestor lands inside the package.
+    for candidate in (out_abs, *out_abs.parents):
+        resolved = candidate.resolve(strict=False)
+        if resolved == package_resolved or resolved.is_relative_to(package_resolved):
+            raise ValueError("output_path must be outside the immutable package")
+
+
+def _extract_trl_text(messages: object, *, expected_role: str, expected_images: int) -> str:
+    if not isinstance(messages, list) or len(messages) != 1 or not isinstance(messages[0], dict):
+        raise ValueError(f"invalid TRL {expected_role} message structure")
+    message = messages[0]
+    if message.get("role") != expected_role:
+        raise ValueError(f"unexpected TRL role, expected {expected_role}")
+    content = message.get("content")
+    if not isinstance(content, list) or not content:
+        raise ValueError(f"invalid TRL {expected_role} content list")
+    image_count = 0
+    text_parts: list[str] = []
+    for part in content:
+        if not isinstance(part, dict):
+            raise ValueError(f"invalid TRL {expected_role} content item")
+        part_type = part.get("type")
+        if part_type == "image":
+            if expected_role != "user":
+                raise ValueError("TRL assistant completion cannot contain image parts")
+            if text_parts:
+                raise ValueError("TRL image parts must precede text")
+            image_count += 1
+        elif part_type == "text":
+            text = part.get("text")
+            if not isinstance(text, str):
+                raise ValueError(f"invalid TRL {expected_role} text part")
+            text_parts.append(text)
+        else:
+            raise ValueError(f"unsupported TRL content part type: {part_type}")
+    if image_count != expected_images or len(text_parts) != 1 or not text_parts[0].strip():
+        raise ValueError(f"invalid TRL {expected_role} image/text composition")
+    return text_parts[0]
+
+
+def export_messages_view(
+    package: Path,
+    split: str = "train",
+    *,
+    format: Literal["openai", "ms_swift"] = "openai",
+    output_path: Path | None = None,
+) -> list[dict]:
+    """Read-only converter from trl/{split}.jsonl to OpenAI or ms-swift messages views.
+
+    Preserves relative package image paths and never modifies the immutable package.
+    """
+    if split not in SPLITS:
+        raise ValueError(f"invalid split: {split}")
+    if format not in {"openai", "ms_swift"}:
+        raise ValueError(f"unsupported messages format: {format}")
+    package_path = Path(package)
+    if package_path.is_symlink() or not package_path.is_dir():
+        raise ValueError("package path must be a non-symlink directory")
+    package_resolved = package_path.resolve(strict=True)
+    if output_path is not None:
+        _validate_output_outside_package(package_path, package_resolved, Path(output_path))
+    trl_path = _contained_nonsymlink(package_path, package_resolved, f"trl/{split}.jsonl")
+    raw_rows: list[dict] = []
+    with trl_path.open(encoding="utf-8") as stream:
+        for line_number, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError as exc:
+                raise ValueError(f"malformed JSONL at trl/{split}.jsonl:{line_number}") from exc
+            if not isinstance(row, dict):
+                raise ValueError(f"TRL JSONL row must be an object at line {line_number}")
+            raw_rows.append(row)
+    converted: list[dict] = []
+    for row in raw_rows:
+        images = row.get("images")
+        if not isinstance(images, list):
+            raise ValueError("TRL row requires an 'images' list")
+        relative_images: list[str] = []
+        for rel in images:
+            _contained_nonsymlink(package_path, package_resolved, rel)
+            relative_images.append(rel)
+        user_text = _extract_trl_text(row.get("prompt"), expected_role="user", expected_images=len(relative_images))
+        assistant_text = _extract_trl_text(row.get("completion"), expected_role="assistant", expected_images=0)
+        if format == "openai":
+            user_content = [
+                *[{"type": "image_url", "image_url": {"url": rel}} for rel in relative_images],
+                {"type": "text", "text": user_text},
+            ]
+            converted.append({
+                "messages": [
+                    {"role": "user", "content": user_content},
+                    {"role": "assistant", "content": assistant_text},
+                ],
+            })
+        else:
+            converted.append({
+                "messages": [
+                    {"role": "user", "content": "<image>" * len(relative_images) + user_text},
+                    {"role": "assistant", "content": assistant_text},
+                ],
+                "images": list(relative_images),
+            })
+    if output_path is not None:
+        out_path = Path(output_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in converted)
+        out_path.write_text(payload, encoding="utf-8")
+    return converted

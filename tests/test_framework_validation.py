@@ -272,32 +272,42 @@ def test_batch_size_forwarded_to_workers_without_hiding_failed_exit(tmp_path, mo
 
 
 def test_trl_checker_offset_collates_only_requested_original_rows(tmp_path, monkeypatch):
+    from PIL import Image
+
     class Tokens(list):
         def tolist(self):
             return list(self)
-    class Dataset(list):
-        def map(self, function, **kwargs):
-            return Dataset([{**row, **function(row)} for row in self])
-        def cast_column(self, *args):
-            return self
-    data = Dataset([{"id": index, "images": [str(index)], "prompt": [str(index)], "completion": ["answer"]}
-                    for index in range(5)])
-    monkeypatch.setitem(sys.modules, "datasets", SimpleNamespace(Image=lambda: None,
-        Sequence=lambda _: None, load_dataset=lambda *args, **kwargs: data))
+
+    trl_dir = tmp_path / "trl"
+    trl_dir.mkdir()
+    lines = []
+    for index in range(5):
+        image_name = f"img_{index}.png"
+        Image.new("RGB", (8, 8), (index * 40, 0, 0)).save(tmp_path / image_name)
+        lines.append(json.dumps({
+            "id": index, "images": [image_name], "prompt": [str(index)], "completion": ["answer"],
+        }))
+    (trl_dir / "train.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     seen = []
+
     class Collator:
         def __init__(self, **kwargs):
             pass
+
         def __call__(self, rows):
             seen.extend(row["id"] for row in rows)
             return {"real_rows": rows}
+
     monkeypatch.setitem(sys.modules, "trl.trainer.sft_trainer",
-        SimpleNamespace(DataCollatorForVisionLanguageModeling=Collator))
+                        SimpleNamespace(DataCollatorForVisionLanguageModeling=Collator))
+
     class Processor:
         def apply_chat_template(self, messages, **kwargs):
             return "".join(messages)
+
         def __call__(self, **kwargs):
             return {"input_ids": [Tokens([1])]}
+
     _, expected, images = fv._trl_check(tmp_path, Processor(), 2, offset=2)
     assert seen == [2, 3] and len(expected) == images == 2
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .export import verify_export
 from .quality import inspect_image_bytes, normalize_whitespace
-from .rrg import SPLITS, XR_SCHEMAS, file_sha, report_patient_key, require, rows
+from .rrg import SPLITS, XR_SCHEMAS, file_sha, release_files, release_version, report_patient_key, require, rows
 from .rrg_history import record_images
 from .storage import digest, read_json
 
@@ -97,16 +97,20 @@ def _entries(root, manifest):
             yield r["split"], None, r["images"], r["instruction"], r["report"]
     else:
         # Different releases can include the same cohort, e.g. public XR and HME.
+        version = release_version(manifest)
+        pins = release_files(manifest)
         for split in SPLITS:
             name = f"{split}.jsonl"
-            if name not in manifest["files"]:
+            if name not in pins:
                 continue
             for r in rows(root / name):
                 output = r.get("output", r)
-                key = report_patient_key(manifest["version"], r)
+                key = report_patient_key(version, r)
                 patient = (("rrg", key.split(":", 1)[0]), key)
                 target = r.get("report") or (output["findings"] + "\n" + output["impression"])
-                prompt = r.get("instruction") or r.get("input", {}).get("prompt")
+                prompt = r.get("instruction") or (
+                    r["input"].get("prompt") if isinstance(r.get("input"), dict) else None
+                )
                 yield split, patient, record_images(r), prompt, target
 
 
@@ -118,7 +122,7 @@ def _read_package(package, pixel_inputs):
     qa = schema in (1, 2, 3, 4, 5)
     if not qa and schema not in XR_SCHEMAS and result.get("scope") != "package_integrity":
         raise ValueError("Overlap audit supports QA schemas 1–5 and verified RRG releases")
-    pins = manifest["artifacts" if qa else "files"]
+    pins = manifest["artifacts"] if qa else release_files(manifest)
     identity = file_sha(root / "manifest.json")
     groups = defaultdict(_Partition)
     for split, patient, images, prompt, target in _entries(root, manifest):
