@@ -11,7 +11,7 @@ from typing import Literal
 import yaml
 from .bone_diagnosis import (DiagnosisConfig, DiagnosisFetcher, ReusingFetcher, DurableInference,
     split_targets, original_keys, partition_conflict, _all_document_groups, _preflight_document_groups,
-    _resume_document_evidence, _validate_retained_accepted, _apply_document_gate, _close_document_keys,
+    _resume_document_evidence, _outcome_splits, _validate_retained_accepted, _apply_document_gate, _close_document_keys,
     _record_bytes_overlap, _checkpoint, _load_state, _extract_case)
 from .case_diagnosis import (VERSION, SPLITS, source_payload, export_diagnosis, verify_diagnosis_export, sha, rows)
 from .diagnosis_sources import (preflight_pmc_document, assemble_single_case, inspect_single_case,
@@ -239,7 +239,7 @@ def prior_state(chain):
                     blocked_documents.add(key)
                     continue
                 documents.setdefault(key, owner)
-        outcomes = {o["pmcid"]: o for o in parent_state["outcomes"]}
+        outcomes = _outcome_splits(parent_state["outcomes"])
         preflights_dir = parent / "preflights"
         if preflights_dir.is_symlink():
             raise ValueError(f"Symlinked preflights directory is not allowed: {preflights_dir}")
@@ -250,7 +250,7 @@ def prior_state(chain):
             keys = original_keys(preflight)
             doc_key_sets.append(set(keys) | {f"pmcid:{path.stem}"})
             if path.stem in outcomes:
-                owner = {"pmcid": path.stem, "split": outcomes[path.stem]["split"]}
+                owner = {"pmcid": path.stem, "split": outcomes[path.stem]}
                 for key in keys:
                     if key in documents and documents[key]["split"] != owner["split"]:
                         blocked_documents.add(key)
@@ -376,18 +376,33 @@ def expand_bone_diagnosis(config: ExpansionConfig, task: str, run_dir: Path, *, 
             state.setdefault("blocked_documents", [])
             state.setdefault("document_groups", [])
             if resume:
+                merged_blocked_pixels = set(state["blocked_pixels"]) | set(inherited_blocked_pixels)
                 for key, value in inherited_pixels.items():
+                    if key in state["seen_pixels"] and state["seen_pixels"][key] != value:
+                        merged_blocked_pixels.add(key)
                     state["seen_pixels"].setdefault(key, value)
+                merged_blocked_docs = set(state["blocked_documents"]) | set(inherited_blocked_documents)
                 for key, value in inherited_documents.items():
-                    state["seen_documents"].setdefault(key, value)
+                    if key in state["seen_documents"]:
+                        existing = state["seen_documents"][key]
+                        if (not isinstance(existing, dict) or not isinstance(value, dict)
+                                or not isinstance(existing.get("split"), str)
+                                or not isinstance(value.get("split"), str)
+                                or existing["split"] != value["split"]):
+                            merged_blocked_docs.add(key)
+                    else:
+                        state["seen_documents"][key] = value
                 for group in (*inherited_document_groups, *_preflight_document_groups(run_dir)):
                     if group not in state["document_groups"]:
                         state["document_groups"].append(group)
-                state["blocked_pixels"] = sorted(set(state["blocked_pixels"]) | set(inherited_blocked_pixels))
-                merged_blocked_docs = _close_document_keys(
-                    set(state["blocked_documents"]) | set(inherited_blocked_documents),
-                    _all_document_groups(state),
-                )
+                state["blocked_pixels"] = sorted(merged_blocked_pixels)
+                inherited_doc_links = [
+                    [k, f"pmcid:{meta['pmcid']}"]
+                    for k, meta in inherited_documents.items()
+                    if isinstance(meta, dict) and isinstance(meta.get("pmcid"), str)
+                ]
+                closure_groups = [*_all_document_groups(state), *inherited_doc_links]
+                merged_blocked_docs = _close_document_keys(merged_blocked_docs, closure_groups)
                 state["blocked_documents"] = sorted(merged_blocked_docs)
                 val_docs, val_blocked = _resume_document_evidence(
                     run_dir, state["outcomes"], state["seen_documents"], merged_blocked_docs
@@ -396,9 +411,9 @@ def expand_bone_diagnosis(config: ExpansionConfig, task: str, run_dir: Path, *, 
                     state["accepted"],
                     state["seen_pixels"],
                     val_docs,
-                    set(state["blocked_pixels"]),
+                    merged_blocked_pixels,
                     val_blocked,
-                    document_groups=state["document_groups"],
+                    document_groups=closure_groups,
                 )
             queue = read_json(run_dir / "candidate-queue.json")["assignments"]
             if queue != continuation_queue(selection, config, chain) or state["fingerprint"] != invocation["fingerprint"]:

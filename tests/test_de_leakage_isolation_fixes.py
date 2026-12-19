@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import shutil
 import struct
 import sys
 import zlib
@@ -2169,5 +2170,299 @@ def test_iter4_f2_ct_training_verify_rejects_malformed_and_masked_volume_hash(tm
     vol_path.write_bytes(b"SYNTHETIC_ALLOWED_VOLUME")
     allowed_sha = sha(vol_path)
     _rehash(allowed_sha)
+    res = mod.verify(publish, datasets, meta, run_root=runs)
+    assert res["status"] == "passed" and res["ct_exams_replayed"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Iteration 5 regression tests (N1-N4)
+# ---------------------------------------------------------------------------
+
+def _refresh_child_parent_pin(child_dir: Path, parent_dir: Path) -> None:
+    inv = read_json(child_dir / "invocation.json")
+    inv.pop("fingerprint", None)
+    inv["parents"][str(parent_dir.resolve())]["state.json"] = sha(parent_dir / "state.json")
+    inv["fingerprint"] = digest(inv)
+    write_json(child_dir / "invocation.json", inv)
+    state = diag._load_state(child_dir / "state.json")
+    state["fingerprint"] = inv["fingerprint"]
+    diag._checkpoint(child_dir / "state.json", state)
+
+
+def test_iter5_n1_expansion_resume_blocks_conflicting_inherited_pixels(tmp_path, monkeypatch):
+    case_p = _build_diag_case(tmp_path, "PMC300", "train", colors=((1, 2, 3), (4, 5, 6)))
+    case_v = _build_diag_case(tmp_path, "PMC306", "validation", doi="10.1234/ok2",
+                              colors=((10, 20, 30), (41, 50, 60)), use_diag_source=True)
+    case_rej = _build_diag_case(tmp_path, "PMC301", "test", doi="10.1234/rej",
+                                colors=((10, 20, 30), (71, 80, 90)), use_diag_source=True)
+    sel_path, bench_path = _make_diag_selection_and_benchmark(tmp_path, [case_p, case_v, case_rej])
+    monkeypatch.setattr(diag, "verify_trial_candidates", lambda p: read_json(p))
+    monkeypatch.setattr(exp, "verify_trial_candidates", lambda p: read_json(p))
+    monkeypatch.setattr(diag, "freeze_queue", lambda *a: [case_p["assignment"]])
+    monkeypatch.setattr(diag, "preflight_pmc_document", lambda *a, **k: case_p["preflight"])
+    monkeypatch.setattr(diag, "_pmc_licensed_figures", lambda *a, **k: [case_p["record"].model_copy(deep=True)])
+    parent = tmp_path / "parent-n1"
+    diag.run_bone_diagnosis(
+        diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                             target_cases=4, max_documents=1),
+        "synthetic", parent,
+        runner_factory=lambda *a: FakeRunner(case_p["response"], case_p["review"], tmp_path / "pf-n1"),
+    )
+    exp_cfg = exp.ExpansionConfig(continue_from=str(parent), candidate_manifest=str(sel_path),
+                                  benchmark_manifest=str(bench_path), target_cases=4, max_documents=1)
+    monkeypatch.setattr(exp, "continuation_queue", lambda *a: [case_v["assignment"]])
+    monkeypatch.setattr(exp, "preflight_pmc_document", lambda *a, **k: case_v["preflight"])
+    monkeypatch.setattr(exp, "_collect", lambda *a, **k: [case_v["record"].model_copy(deep=True)])
+    child = tmp_path / "child-n1"
+    exp.expand_bone_diagnosis(
+        exp_cfg, "synthetic", child,
+        runner_factory=lambda *a: FakeRunner(case_v["response"], case_v["review"], tmp_path / "cf-n1"),
+    )
+    # Confirm clean resume succeeds with valid bindings before introducing parent pixel conflict.
+    (child / "report.json").unlink()
+    shutil.rmtree(child / "dataset")
+    ok = exp.expand_bone_diagnosis(
+        exp_cfg, "synthetic", child, resume=True,
+        runner_factory=lambda *a: FakeRunner(case_v["response"], case_v["review"], tmp_path / "cf-n1"),
+    )
+    assert ok["accepted_cases"] == 2
+
+    # Legacy parent records rejected PMC301 sharing pixel (10, 20, 30) with child's accepted PMC306.
+    write_json(parent / "preflights/PMC301.json", case_rej["preflight"])
+    write_json(parent / "collected/PMC301.json",
+               {"records": [case_rej["record"].model_dump(mode="json")], "issues": []})
+    pstate = diag._load_state(parent / "state.json")
+    pstate["outcomes"].append({"pmcid": "PMC301", "split": "test", "status": "rejected", "reason": "synthetic"})
+    diag._checkpoint(parent / "state.json", pstate)
+
+    cstate = diag._load_state(child / "state.json")
+    cstate.pop("blocked_pixels", None)
+    cstate.pop("blocked_documents", None)
+    diag._checkpoint(child / "state.json", cstate)
+    _refresh_child_parent_pin(child, parent)
+    (child / "report.json").unlink()
+    shutil.rmtree(child / "dataset")
+    with pytest.raises(ValueError, match="Parent collected pixel alias requires quarantine"):
+        exp.expand_bone_diagnosis(
+            exp_cfg, "synthetic", child, resume=True,
+            runner_factory=lambda *a: FakeRunner(case_v["response"], case_v["review"], tmp_path / "cf-n1"),
+        )
+
+
+def test_iter5_n2_expansion_resume_blocks_conflicting_inherited_documents(tmp_path, monkeypatch):
+    case_p = _build_diag_case(tmp_path, "PMC300", "train", colors=((1, 2, 3), (4, 5, 6)))
+    case_v = _build_diag_case(tmp_path, "PMC306", "validation", doi="10.1234/conflict_k",
+                              colors=((5, 15, 25), (35, 45, 55)), use_diag_source=True)
+    case_tr = _build_diag_case(tmp_path, "PMC308", "validation", doi="10.1234/other_301",
+                               colors=((15, 25, 35), (45, 55, 65)), use_diag_source=True)
+    sel_path, bench_path = _make_diag_selection_and_benchmark(tmp_path, [case_p, case_v, case_tr])
+    monkeypatch.setattr(diag, "verify_trial_candidates", lambda p: read_json(p))
+    monkeypatch.setattr(exp, "verify_trial_candidates", lambda p: read_json(p))
+    monkeypatch.setattr(diag, "freeze_queue", lambda *a: [case_p["assignment"]])
+    monkeypatch.setattr(diag, "preflight_pmc_document", lambda *a, **k: case_p["preflight"])
+    monkeypatch.setattr(diag, "_pmc_licensed_figures", lambda *a, **k: [case_p["record"].model_copy(deep=True)])
+
+    def _make_pair(name, child_case):
+        parent = tmp_path / f"parent-{name}"
+        child = tmp_path / f"child-{name}"
+        diag.run_bone_diagnosis(
+            diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                                 target_cases=4, max_documents=1),
+            "synthetic", parent,
+            runner_factory=lambda *a: FakeRunner(case_p["response"], case_p["review"], tmp_path / f"pf-{name}"),
+        )
+        exp_cfg = exp.ExpansionConfig(continue_from=str(parent), candidate_manifest=str(sel_path),
+                                      benchmark_manifest=str(bench_path), target_cases=4, max_documents=1)
+        monkeypatch.setattr(exp, "continuation_queue", lambda *a, c=child_case: [c["assignment"]])
+        monkeypatch.setattr(exp, "preflight_pmc_document", lambda *a, c=child_case, **k: c["preflight"])
+        monkeypatch.setattr(exp, "_collect", lambda *a, c=child_case, **k: [c["record"].model_copy(deep=True)])
+        exp.expand_bone_diagnosis(
+            exp_cfg, "synthetic", child,
+            runner_factory=lambda *a, c=child_case: FakeRunner(c["response"], c["review"], tmp_path / f"cf-{name}"),
+        )
+        return parent, child, exp_cfg
+
+    # Direct seen_documents-only conflict (no preflights/PMC301.json and no pmcid:PMC301 key).
+    parent_a, child_a, cfg_a = _make_pair("n2a", case_v)
+    pstate_a = diag._load_state(parent_a / "state.json")
+    pstate_a["seen_documents"]["doi:10.1234/conflict_k"] = {"pmcid": "PMC301", "split": "test"}
+    diag._checkpoint(parent_a / "state.json", pstate_a)
+    cstate_a = diag._load_state(child_a / "state.json")
+    cstate_a.pop("blocked_documents", None)
+    cstate_a.pop("document_groups", None)
+    diag._checkpoint(child_a / "state.json", cstate_a)
+    _refresh_child_parent_pin(child_a, parent_a)
+    (child_a / "report.json").unlink()
+    shutil.rmtree(child_a / "dataset")
+    with pytest.raises(ValueError, match="Parent original document cross-partition conflict"):
+        exp.expand_bone_diagnosis(
+            cfg_a, "synthetic", child_a, resume=True,
+            runner_factory=lambda *a: FakeRunner(case_v["response"], case_v["review"], tmp_path / "cf-n2a"),
+        )
+
+    # Transitive conflict closed only via inherited_documents owner links:
+    # parent has conflict_k -> PMC301/test and other_301 -> PMC301/validation;
+    # child accepts PMC308 (other_301) and records conflict_k -> PMC999/validation.
+    parent_b, child_b, cfg_b = _make_pair("n2b", case_tr)
+    pstate_b = diag._load_state(parent_b / "state.json")
+    pstate_b["seen_documents"]["doi:10.1234/conflict_k"] = {"pmcid": "PMC301", "split": "test"}
+    pstate_b["seen_documents"]["doi:10.1234/other_301"] = {"pmcid": "PMC301", "split": "validation"}
+    diag._checkpoint(parent_b / "state.json", pstate_b)
+    cstate_b = diag._load_state(child_b / "state.json")
+    cstate_b["seen_documents"]["doi:10.1234/conflict_k"] = {"pmcid": "PMC999", "split": "validation"}
+    cstate_b.pop("blocked_documents", None)
+    cstate_b.pop("document_groups", None)
+    diag._checkpoint(child_b / "state.json", cstate_b)
+    _refresh_child_parent_pin(child_b, parent_b)
+    (child_b / "report.json").unlink()
+    shutil.rmtree(child_b / "dataset")
+    with pytest.raises(ValueError, match="Parent original document cross-partition conflict"):
+        exp.expand_bone_diagnosis(
+            cfg_b, "synthetic", child_b, resume=True,
+            runner_factory=lambda *a: FakeRunner(case_tr["response"], case_tr["review"], tmp_path / "cf-n2b"),
+        )
+
+
+def test_iter5_n3_conflicting_duplicate_outcome_splits_rejected(tmp_path, monkeypatch):
+    # bone_diagnosis resume: duplicate pmcid with conflicting splits fails closed; same-split retry passes.
+    ca = _build_diag_case(tmp_path, "PMC271", "train", doi="10.1234/t1", colors=((10, 20, 30), (11, 20, 30)))
+    cb = _build_diag_case(tmp_path, "PMC277", "train", doi="10.1234/t1", colors=((20, 30, 40), (21, 30, 40)))
+    sel_path, bench_path = _make_diag_selection_and_benchmark(tmp_path, [ca, cb])
+    monkeypatch.setattr(diag, "verify_trial_candidates", lambda p: read_json(p))
+    monkeypatch.setattr(diag, "freeze_queue", lambda *a: [ca["assignment"]])
+    monkeypatch.setattr(diag, "preflight_pmc_document", lambda *a, **k: ca["preflight"])
+    monkeypatch.setattr(diag, "_pmc_licensed_figures", lambda *a, **k: [ca["record"].model_copy(deep=True)])
+    run_dir = tmp_path / "run-n3"
+    cfg = diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                               target_cases=4, max_documents=1)
+    diag.run_bone_diagnosis(cfg, "synthetic", run_dir,
+                            runner_factory=lambda *a: FakeRunner(ca["response"], ca["review"], tmp_path / "fake-n3"))
+    base_state = diag._load_state(run_dir / "state.json")
+    write_json(run_dir / "preflights/PMC277.json", cb["preflight"])
+
+    bad_state = copy.deepcopy(base_state)
+    bad_state["outcomes"].extend([
+        {"pmcid": "PMC277", "split": "test", "status": "rejected"},
+        {"pmcid": "PMC277", "split": "train", "status": "skipped"},
+    ])
+    diag._checkpoint(run_dir / "state.json", bad_state)
+    (run_dir / "report.json").unlink()
+    shutil.rmtree(run_dir / "dataset")
+    with pytest.raises(ValueError, match="Conflicting outcome partitions"):
+        diag.run_bone_diagnosis(cfg, "synthetic", run_dir, resume=True,
+                                runner_factory=lambda *a: FakeRunner(ca["response"], ca["review"], tmp_path / "fake-n3"))
+
+    same_state = copy.deepcopy(base_state)
+    same_state["outcomes"].extend([
+        {"pmcid": "PMC277", "split": "train", "status": "rejected"},
+        {"pmcid": "PMC277", "split": "train", "status": "skipped"},
+    ])
+    diag._checkpoint(run_dir / "state.json", same_state)
+    resumed = diag.run_bone_diagnosis(cfg, "synthetic", run_dir, resume=True,
+                                      runner_factory=lambda *a: FakeRunner(ca["response"], ca["review"], tmp_path / "fake-n3"))
+    assert resumed["accepted_cases"] == 1
+
+    # bone_diagnosis_expansion prior_state: duplicate pmcid with conflicting splits fails closed; same-split passes.
+    parent = tmp_path / "parent-n3"
+    cv = _build_diag_case(tmp_path, "PMC306", "validation", doi="10.1234/ok2", colors=((30, 40, 50), (31, 40, 50)))
+    cdup = _build_diag_case(tmp_path, "PMC888", "validation", doi="10.1234/ok2", colors=((40, 50, 60), (41, 50, 60)))
+    write_json(parent / "preflights/PMC306.json", cv["preflight"])
+    write_json(parent / "preflights/PMC888.json", cdup["preflight"])
+    p_accepted = [{"case_id": "cv", "split": "validation", "document_keys": ["pmcid:PMC306", "doi:10.1234/ok2"],
+                   "record": cv["record"].model_dump(mode="json")}]
+    diag._checkpoint(parent / "state.json", {
+        "accepted": p_accepted,
+        "outcomes": [
+            {"pmcid": "PMC306", "split": "validation", "status": "accepted"},
+            {"pmcid": "PMC888", "split": "test", "status": "rejected"},
+            {"pmcid": "PMC888", "split": "validation", "status": "skipped"},
+        ],
+    })
+    with pytest.raises(ValueError, match="Conflicting outcome partitions"):
+        exp.prior_state([parent])
+
+    diag._checkpoint(parent / "state.json", {
+        "accepted": p_accepted,
+        "outcomes": [
+            {"pmcid": "PMC306", "split": "validation", "status": "accepted"},
+            {"pmcid": "PMC888", "split": "validation", "status": "rejected"},
+            {"pmcid": "PMC888", "split": "validation", "status": "skipped"},
+        ],
+    })
+    cases, *_ = exp.prior_state([parent])
+    assert len(cases) == 1
+
+
+def test_iter5_n4_rrg_history_normalizes_uppercase_whitespace_manifest_hash(tmp_path, monkeypatch):
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    spec = importlib.util.spec_from_file_location(
+        "build_bone_rrg_ct_training_n4",
+        Path(scripts_dir) / "build_bone_rrg_ct_training.py",
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    datasets = tmp_path / "datasets"; runs = tmp_path / "runs"; runs.mkdir()
+    holdout = datasets / "benchmarks/bone-rrg-3d-holdout-v2"; holdout.mkdir(parents=True)
+    write_json(holdout / "manifest.json", {"artifacts": {}})
+    meta = tmp_path / "meta.csv"; meta.write_text("synthetic")
+    publish = tmp_path / "publish"; publish.mkdir()
+    vol_path = publish / "vol.nii.gz"
+    vol_path.write_bytes(b"SYNTHETIC_DENIED_VOLUME_N4")
+    real_sha = sha(vol_path)
+    other_pkg = datasets / "benchmarks/dolchid-rrg-cbct-holdout-v1"; other_pkg.mkdir(parents=True)
+    (other_pkg / "test.jsonl").write_text(jsonl([{
+        "sample_id": "h1", "patient_id": "CancerVerse:p-blk", "exam_id": "study-blk",
+        "split": "test", "image": "images/x.png",
+    }]))
+    write_json(other_pkg / "manifest.json",
+               {"artifacts": {"images/x.png": {"sha256": f"  {real_sha.upper()}\n"}}})
+    write_json(datasets / "catalog.json", {"assets": [
+        {"path": "benchmarks/dolchid-rrg-cbct-holdout-v1", "splits": {"test": 1}},
+    ]})
+
+    hist = rrg_history.index(datasets, runs)
+    assert hist["image_uses"][real_sha] == ["test"]
+    assert real_sha in rrg_history.excluded_images(hist, "train")
+
+    selected_exam = {
+        "study_id": "study-ok", "source_patient_group": "p-ok", "report": "Findings: Normal.\nImpression: Normal.",
+        "report_sha256": mod.text_pin("Findings: Normal.\nImpression: Normal."), "source_volumes": [{"phase": None}],
+    }
+    monkeypatch.setattr(mod, "source_pool", lambda *a, **k: ([], set(), set(), set(), {"p": "1"}))
+    monkeypatch.setattr(mod, "negative_candidates", lambda _m, _k, deny, held: ([selected_exam], 1))
+    monkeypatch.setattr(mod, "evidence", lambda src: (["Normal."], "Normal.", "neg", []))
+    monkeypatch.setattr(mod, "isolated", lambda text: ("Normal.", "Normal."))
+    monkeypatch.setattr(mod, "phase_order", lambda *a: [])
+    write_json(publish / "receipt.json", {"study_id": "study-ok", "volumes": {}})
+    (publish / "train.jsonl").write_text(jsonl([{
+        "exam_id": "study-ok", "patient_id": "CancerVerse:p-ok",
+        "findings": "Normal.", "impression": "Normal.", "images": ["vol.nii.gz"],
+    }]))
+    (publish / "clinical_evidence.jsonl").write_text(jsonl([{
+        "exam_id": "study-ok", "publisher_report": selected_exam["report"],
+        "report_sha256": selected_exam["report_sha256"], "supported_quotes": ["Normal."],
+    }]))
+
+    def _rehash(claimed_sha):
+        (publish / "labels.jsonl").write_text(jsonl([{
+            "exam_id": "study-ok", "source_receipt": "receipt.json",
+            "volumes": [{"path": "vol.nii.gz", "sha256": claimed_sha, "phase": None}],
+        }]))
+        files = {p.relative_to(publish).as_posix(): sha(p) for p in publish.rglob("*") if p.is_file() and p.name != "manifest.json"}
+        write_json(publish / "manifest.json", {
+            "version": mod.VERSION, "parents": {"p": "1"}, "frozen_holdout_sha256": sha(holdout / "manifest.json"), "files": files,
+        })
+        write_json(publish.with_suffix(".validation.json"), {"splits": {"train": 1}, "manifest_sha256": sha(publish / "manifest.json")})
+
+    _rehash(real_sha)
+    with pytest.raises(ValueError, match="denied image hash"):
+        mod.verify(publish, datasets, meta, run_root=runs)
+
+    # Non-denied volume remains accepted cleanly.
+    vol_path.write_bytes(b"SYNTHETIC_ALLOWED_VOLUME_N4")
+    _rehash(sha(vol_path))
     res = mod.verify(publish, datasets, meta, run_root=runs)
     assert res["status"] == "passed" and res["ct_exams_replayed"] == 1

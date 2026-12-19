@@ -226,14 +226,25 @@ def _preflight_document_groups(run_dir):
     return groups
 
 
+def _outcome_splits(outcomes):
+    """Map pmcid to split from outcomes, rejecting conflicting partitions."""
+    splits = {}
+    for outcome in outcomes:
+        if not (isinstance(outcome, dict) and isinstance(outcome.get("pmcid"), str)
+                and isinstance(outcome.get("split"), str)):
+            continue
+        pmcid, split = outcome["pmcid"], outcome["split"]
+        if pmcid in splits and splits[pmcid] != split:
+            raise ValueError("Conflicting outcome partitions")
+        splits[pmcid] = split
+    return splits
+
+
 def _resume_document_evidence(run_dir, outcomes, base_documents, base_blocked):
     """Build read-only validation documents and blocklist from outcomes and preflight receipts."""
     docs = dict(base_documents)
     blocked = set(base_blocked)
-    outcome_splits = {
-        o["pmcid"]: o["split"] for o in outcomes
-        if isinstance(o, dict) and isinstance(o.get("pmcid"), str) and isinstance(o.get("split"), str)
-    }
+    outcome_splits = _outcome_splits(outcomes)
     preflights_dir = Path(run_dir) / "preflights"
     if preflights_dir.is_symlink():
         raise ValueError(f"Symlinked preflights directory is not allowed: {preflights_dir}")
