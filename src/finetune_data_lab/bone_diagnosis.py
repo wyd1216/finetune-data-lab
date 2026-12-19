@@ -183,23 +183,52 @@ def partition_conflict(keys, partition, selection):
     return None
 
 
+def _close_document_keys(seeds, groups):
+    """Expand a document key set to its transitive connected component."""
+    component = set(seeds)
+    normalized = [set(group) for group in groups if group]
+    changed = True
+    while changed:
+        changed = False
+        for group in normalized:
+            if group & component and not group <= component:
+                component |= group
+                changed = True
+    return component
+
+
 def _apply_document_gate(state, pmcid, split, keys, selection):
-    """Enforce append-only seen_documents and monotonic blocked_documents."""
+    """Enforce append-only seen_documents, document_groups closure, and monotonic blocked_documents."""
     seen_docs = state.setdefault("seen_documents", {})
     blocked_docs = set(state.setdefault("blocked_documents", []))
-    key_set = set(keys)
-    conflict = partition_conflict(keys, split, selection)
-    known = [seen_docs[k] for k in keys if k in seen_docs and seen_docs[k]["pmcid"] != pmcid]
-    if key_set & blocked_docs:
+    doc_groups = state.setdefault("document_groups", [])
+    group = sorted(set(keys))
+    if group and group not in doc_groups:
+        doc_groups.append(group)
+    # Include accepted cases and seen_docs owner links so legacy checkpoints
+    # missing document_groups still close transitive edges across known records.
+    all_groups = [
+        *doc_groups,
+        *(c["document_keys"] for c in state["accepted"]),
+        *([k, f"pmcid:{meta['pmcid']}"] for k, meta in seen_docs.items()
+          if isinstance(meta, dict) and isinstance(meta.get("pmcid"), str)),
+    ]
+    key_set = set(group)
+    component = _close_document_keys(key_set, all_groups)
+    conflict = partition_conflict(sorted(component), split, selection)
+    known = [seen_docs[k] for k in component if k in seen_docs
+             and (seen_docs[k]["pmcid"] != pmcid or seen_docs[k]["split"] != split)]
+    if component & blocked_docs:
         conflict = conflict or "blocked_document_cross_partition"
     if any(v["split"] != split for v in known):
         conflict = conflict or "known_collected_document_cross_partition"
-    connected = [c for c in state["accepted"] if set(c["document_keys"]) & (key_set | blocked_docs)]
+    connected = [c for c in state["accepted"] if set(c["document_keys"]) & component]
     if any(c["split"] != split for c in connected):
         conflict = "discovered_original_doi_cross_split"
     if conflict is not None:
-        tainted = set(key_set)
-        remaining = list(state["accepted"])
+        evicted = list(connected)
+        remaining = [c for c in state["accepted"] if not (set(c["document_keys"]) & component)]
+        tainted = set(component)
         changed = True
         while changed:
             changed = False
@@ -208,12 +237,23 @@ def _apply_document_gate(state, pmcid, split, keys, selection):
                 case_keys = set(case["document_keys"])
                 if case_keys & (tainted | blocked_docs):
                     tainted |= case_keys
+                    evicted.append(case)
                     changed = True
                 else:
                     next_remaining.append(case)
             remaining = next_remaining
+        if tainted != component:
+            tainted = _close_document_keys(tainted, all_groups)
         state["accepted"] = remaining
         state["blocked_documents"] = sorted(blocked_docs | tainted)
+        if evicted and "seen_pixels" in state:
+            evicted_owners = {c.get("case_id") for c in evicted} | {
+                c.get("record", {}).get("metadata", {}).get("pmcid") for c in evicted
+            }
+            evicted_owners.discard(None)
+            tainted_pixels = {p for p, owner in state["seen_pixels"].items() if owner in evicted_owners}
+            if tainted_pixels:
+                state["blocked_pixels"] = sorted(set(state.get("blocked_pixels", [])) | tainted_pixels)
         for key in keys:
             seen_docs.setdefault(key, {"pmcid": pmcid, "split": split})
         raise ValueError(conflict)
@@ -226,11 +266,14 @@ def _apply_document_gate(state, pmcid, split, keys, selection):
 
 
 def _record_bytes_overlap(record, protected):
-    hashes = {image.sha256 for image in record.images}
-    for item in record.metadata.get("image_provenance", []):
-        if isinstance(item, dict) and isinstance(item.get("original_sha256"), str):
-            hashes.add(item["original_sha256"])
-    return bool(hashes & protected)
+    protected_lower = {h.lower() for h in protected if isinstance(h, str)}
+    hashes = {image.sha256.lower() for image in record.images if isinstance(image.sha256, str)}
+    provenance = record.metadata.get("image_provenance")
+    if isinstance(provenance, list):
+        for item in provenance:
+            if isinstance(item, dict) and isinstance(item.get("original_sha256"), str):
+                hashes.add(item["original_sha256"].lower())
+    return bool(hashes & protected_lower)
 
 
 def _checkpoint(path, value):
@@ -296,7 +339,8 @@ def run_bone_diagnosis(config: DiagnosisConfig, task: str, run_dir: Path, *, res
     protected = reserved_bytes(benchmark)
     implementation = {name: sha(Path(__file__).with_name(name)) for name in (
         "bone_diagnosis.py", "case_diagnosis.py", "clinical_trial_network.py", "codex_backend.py",
-        "sources.py", "case_evidence.py", "case_phase.py", "figure_gate.py", "quality.py")}
+        "sources.py", "case_evidence.py", "case_phase.py", "figure_gate.py", "quality.py",
+        "source_isolation.py")}
     invocation = {"version": VERSION, "config": config.model_dump(mode="json"), "task": task,
                   "selection_sha256": sha(selection_path), "benchmark_sha256": sha(benchmark_path),
                   "implementation": implementation, "targets": split_targets(config.target_cases)}
@@ -324,10 +368,13 @@ def run_bone_diagnosis(config: DiagnosisConfig, task: str, run_dir: Path, *, res
                 write_json(run_dir / "candidate-queue.json", {"assignments": queue, "selection_sha256": sha(selection_path)})
                 _checkpoint(run_dir / "state.json", {"fingerprint": invocation["fingerprint"], "next": 0,
                     "outcomes": [], "accepted": [], "seen_pixels": {}, "blocked_pixels": [],
-                    "seen_documents": {}, "blocked_documents": [], "stop_reason": None})
+                    "seen_documents": {}, "blocked_documents": [], "document_groups": [], "stop_reason": None})
             state = _load_state(run_dir / "state.json")
+            state.setdefault("seen_pixels", {})
+            state.setdefault("blocked_pixels", [])
             state.setdefault("seen_documents", {})
             state.setdefault("blocked_documents", [])
+            state.setdefault("document_groups", [])
             queue = read_json(run_dir / "candidate-queue.json")["assignments"]
             if queue != freeze_queue(selection, config.max_documents, parents) or state["fingerprint"] != invocation["fingerprint"]:
                 raise ValueError("Diagnosis frozen queue changed")
@@ -386,7 +433,10 @@ def run_bone_diagnosis(config: DiagnosisConfig, task: str, run_dir: Path, *, res
                                 state["blocked_pixels"] = sorted(set(state["blocked_pixels"]) | set(pixel_keys) | extra_pixels)
                                 evicted = [c for c in state["accepted"] if c["case_id"] in collisions]
                                 evicted_docs = {k for c in evicted for k in c["document_keys"]}
-                                state["blocked_documents"] = sorted(set(state["blocked_documents"]) | set(keys) | evicted_docs)
+                                state["blocked_documents"] = sorted(_close_document_keys(
+                                    set(state["blocked_documents"]) | set(keys) | evicted_docs,
+                                    state.get("document_groups", []),
+                                ))
                                 state["accepted"] = [c for c in state["accepted"] if c["case_id"] not in collisions]
                                 raise ValueError("duplicate_image_connected_case_quarantined")
                             raw_path = Path(preflight["original_xml_path"])

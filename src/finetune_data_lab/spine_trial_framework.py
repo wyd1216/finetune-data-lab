@@ -133,9 +133,8 @@ def _view(trial, scratch, *, question):
         if (sample.get("split") != "development_evaluation_only" or sample.get("training_eligible") is not False
                 or not isinstance(paths, list) or len(paths) != 1 or not isinstance(paths[0], str)
                 or not paths[0].startswith("images/") or sample.get("question") != question
-                or not isinstance(sample.get("answer"), str) or paths[0] in used_images):
+                or not isinstance(sample.get("answer"), str)):
             raise ValueError("Only clean one-image evaluation examples are supported")
-        used_images.add(paths[0])
         expected_t = {"prompt": [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": sample["question"]}]}],
                       "completion": [{"role": "assistant", "content": [{"type": "text", "text": sample["answer"]}]}],
                       "images": paths}
@@ -144,6 +143,10 @@ def _view(trial, scratch, *, question):
         if trow != expected_t or frow != expected_f:
             raise ValueError("Eval adapter order, image, question or answer differs")
         source = _contained(trial, paths[0])
+        resolved_source = source.resolve()
+        if resolved_source in used_images:
+            raise ValueError("Only clean one-image evaluation examples are supported")
+        used_images.add(resolved_source)
         source_sha = _sha(source)
         if not isinstance(sample.get("image_sha256"), str) or source_sha != sample["image_sha256"]:
             raise ValueError("Clean image bytes differ from accepted identity")
@@ -227,15 +230,17 @@ def _pins(root):
 
 def _validate_worker_result(result, framework, receipt, receipt_sha):
     """Reject stale or partial worker claims, including missing boundary controls."""
+    if not isinstance(result, dict):
+        raise ValueError("Framework did not pass complete evaluation preprocessing")
     original = result.get("original") if isinstance(result.get("original"), dict) else {}
     controls = result.get("negative_controls") if isinstance(result.get("negative_controls"), dict) else {}
     batches = original.get("batches")
-    if (not isinstance(result, dict)
-            or result.get("status") != "passed" or result.get("framework") != framework
+    if (result.get("status") != "passed" or result.get("framework") != framework
             or result.get("version") != VERSION or result.get("code_files") != receipt["code_files"]
             or result.get("processor_files") != receipt["processor_files"]
             or result.get("worker_inputs_sha256") != receipt_sha
-            or result.get("formal_training_rows_created") != 0
+            or type(result.get("formal_training_rows_created")) is not int
+            or result["formal_training_rows_created"] != 0
             or result.get("training_started") is not False or result.get("model_weights_loaded") is not False
             or result.get("multi_image_order_verified") is not True
             or any(controls.get(key) is not True for key in CONTROLS)
@@ -251,18 +256,27 @@ def _worker(framework, source, reference, trial, processor_path, receipt_path, s
     from .framework_validation import (_load_processor, _versions, _trl_check, _factory_check,
         _batched_real_export, _synthetic_package, _check_batch, _check_order)
     from .localization_framework import configure_localization_profile, validate_localization_batch
+    receipt_path, scratch = Path(receipt_path), Path(scratch)
+    receipt_abs = receipt_path.absolute()
+    if (".." in receipt_abs.parts or not receipt_path.is_file()
+            or any(p.is_symlink() for p in (receipt_abs, *receipt_abs.parents))):
+        raise ValueError("Worker receipt path contains a symlink")
     receipt = json.loads(receipt_path.read_text())
     receipt_sha256 = _sha(receipt_path)
-    if (receipt.get("version") != VERSION or receipt.get("purpose") != "evaluation_only"
-            or receipt.get("batch_size") != batch_size or framework not in ("trl", "llamafactory")
+    if (type(batch_size) is not int or batch_size < 1
+            or receipt.get("version") != VERSION or receipt.get("purpose") != "evaluation_only"
+            or type(receipt.get("batch_size")) is not int or receipt.get("batch_size") != batch_size
+            or framework not in ("trl", "llamafactory")
             or str(source) != receipt.get("source_directory")
             or str(reference) != receipt.get("reference_directory")
             or str(trial) != receipt.get("trial_directory")
             or str(processor_path) != receipt.get("processor_directory")):
         raise ValueError("Worker receipt purpose/version/batch differs")
-    if (scratch.is_symlink() or not scratch.is_dir() or scratch == receipt_path.parent
+    scratch_abs = scratch.absolute()
+    if (".." in scratch_abs.parts or scratch.is_symlink() or not scratch.is_dir()
+            or scratch.resolve() == receipt_path.parent.resolve()
             or not scratch.resolve().is_relative_to(receipt_path.parent.resolve())
-            or any(p.is_symlink() for p in (scratch, *scratch.parents))):
+            or any(p.is_symlink() for p in (scratch_abs, *scratch_abs.parents))):
         raise ValueError("Worker scratch must be an isolated output child")
     _worker_inputs(trial, processor_path, receipt, source=source, reference=reference)
     cases = _view(trial, scratch / "loader-view", question=receipt["common_question"])
@@ -419,8 +433,17 @@ def main():
     if args.worker:
         if any(getattr(args, name) is None for name in ("source", "reference", "trial", "processor", "receipt", "scratch", "output")):
             raise ValueError("Worker requires source, reference, trial, processor, receipt, scratch, and output")
-        if (args.output.name != args.worker + ".json" or args.output.parent != args.receipt.parent
-                or args.output.exists() or any(p.is_symlink() for p in (args.output, *args.output.parents))):
+        if (type(args.batch_size) is not int or args.batch_size < 1
+                or type(args.timeout) not in (int, float) or not math.isfinite(args.timeout) or args.timeout < 1):
+            raise ValueError("Invalid framework limits")
+        receipt_abs = args.receipt.absolute()
+        output_abs = args.output.absolute()
+        if (".." in receipt_abs.parts or any(p.is_symlink() for p in (receipt_abs, *receipt_abs.parents))):
+            raise ValueError("Worker receipt path contains a symlink")
+        if (".." in output_abs.parts or output_abs.name != args.worker + ".json"
+                or output_abs.parent != receipt_abs.parent
+                or output_abs.parent.resolve() != receipt_abs.parent.resolve()
+                or output_abs.exists() or any(p.is_symlink() for p in (output_abs, *output_abs.parents))):
             raise ValueError("Worker report must be a new receipt-neighbour file")
         result = _worker(args.worker, args.source, args.reference, args.trial, args.processor,
                          args.receipt, args.scratch, args.batch_size)

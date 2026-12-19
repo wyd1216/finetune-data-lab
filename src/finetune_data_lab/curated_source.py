@@ -120,8 +120,10 @@ def _validate_source_row(row: dict, labels: dict, number: int, source_files: dic
         raise ValueError(f'Source class disagrees with XLSX: {image_id}')
     image = row.get('image')
     if image is not None:
+        if not isinstance(image, dict) or not isinstance(image.get('integrity'), dict):
+            raise ValueError(f'Original image locator/digest mismatch: {image_id}')
         name = f'images/{image_id}'
-        integrity = image.get('integrity', {})
+        integrity = image['integrity']
         entry = source_files.get(name, {})
         if (image.get('path') != name or image.get('archive_member') != 'BTXRD/images/' + image_id or
                 not entry or integrity.get('sha256') != entry.get('sha256') or integrity.get('bytes') != entry.get('bytes')):
@@ -274,12 +276,19 @@ def load_btxrd_quality_index(index: Path, *, benchmark_manifest: dict | None = N
         # The complete cohort participates before eligible filtering. Unsupported-format
         # or undecodable originals still conservatively exclude the entire BTXRD group.
         cohort = [_record(row, source, source_manifest, source_ref, index_sha, files) for row in decisions.values()
-                  if (row.get('image') or {}).get('valid') is True]
+                  if isinstance(row.get('image'), dict) and row['image'].get('valid') is True]
         retained, excluded = exclude_benchmark_groups(cohort, benchmark_manifest)
         blocked = bool(cohort) and not retained
         benchmark_pixels = {item['pixel_sha256'] for item in benchmark_manifest['images']}
-        row_bytes = {(row.get('image') or {}).get('integrity', {}).get('sha256') for row in decisions.values()} - {None}
-        row_pixels = {(row.get('image') or {}).get('integrity', {}).get('pixel_sha256') for row in decisions.values()} - {None}
+        row_bytes, row_pixels = set(), set()
+        for row in decisions.values():
+            image = row.get('image')
+            integrity = image.get('integrity') if isinstance(image, dict) else None
+            if isinstance(integrity, dict):
+                if isinstance(integrity.get('sha256'), str):
+                    row_bytes.add(integrity['sha256'])
+                if isinstance(integrity.get('pixel_sha256'), str):
+                    row_pixels.add(integrity['pixel_sha256'])
         matched_bytes = sorted(row_bytes & protected)
         matched_pixels = sorted(row_pixels & benchmark_pixels)
         if matched_bytes or matched_pixels:

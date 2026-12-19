@@ -106,7 +106,7 @@ def _pure_mention(mention, value):
 def _pure_statement(text, entity, value, kind, status):
     if _OUTSIDE.search(text) or _OTHER.search(text):
         return False
-    if re.search(r"\b(?:but|and|whereas|however)\s+(?:it|the\s+(?:target|lesion|tumou?r|neoplasm))\s+(?:(?:was|were|is|are|remained)\s+(?:(?:explicitly|definitely)\s+)?(?:ruled out|excluded|not confirmed|suspected|suggestive|possible|uncertain|unconfirmed|undetermined|favou?red|probable|probably|likely|presumed|equivocal|indeterminate)|cannot be (?:excluded|ruled out))\b", text, re.I):
+    if re.search(r"\b(?:but|and|whereas|however|yet)\s+(?:it|the\s+(?:target|lesion|tumou?r|neoplasm))\s+(?:(?:was|were|is|are|remained|remains)\s+(?:(?:explicitly|definitely)\s+)?(?:ruled out|excluded|not confirmed|suspected|suggestive|possible|uncertain|unconfirmed|undetermined|favou?red|probable|probably|likely|presumed|equivocal|indeterminate)|cannot be (?:excluded|ruled out))\b", text, re.I):
         return False
     # Pure entity negation is never a grade-negation exemption. Restrict the
     # context to the clause adjoining the literal parent, retaining uncertainty.
@@ -138,17 +138,43 @@ def _pure_statement(text, entity, value, kind, status):
         return bool(re.search(r"(?:^|[,;.!?]|\b(?:and|but)\b)\s*(?:the\s+)?" + value_re + r"\b", text, re.I))
     # The property is explicitly possessed by the named entity, or follows its
     # independently affirmative clause as a new property-subject clause.
-    if re.search(entity_re + r"[^.;!?]{0,120}\b(?:its|whose)\b[^.;!?]{0,35}" + value_re, text, re.I):
-        return True
+    _clause_mod = re.compile(
+        r"\b(?:insufficient|not|no|ruled out|excluded|suspected|suggestive|possible|uncertain|"
+        r"unconfirmed|undetermined|favou?red|probable|probably|likely|presumed|equivocal|"
+        r"indeterminate|cannot be (?:excluded|ruled out)|may be|might be|could be)\b",
+        re.I,
+    )
+    _trailing_mod = re.compile(
+        r"^(?:(?:and|but|whereas|however|yet)\s+)?"
+        r"(?:(?:also|still|then|remains?|remained|is|are|was|were|be|being)\s+)*"
+        r"(?:not\s+)?"
+        r"(?:ruled out|excluded|not (?:confirmed|present|identified|diagnosed|supported|found|detected)|"
+        r"suspected|suggestive|possible|uncertain|unconfirmed|undetermined|favou?red|"
+        r"probable|probably|likely|presumed|equivocal|indeterminate|"
+        r"cannot be (?:excluded|ruled out)|may be|might be|could be)\b",
+        re.I,
+    )
+    for match in re.finditer(entity_re + r"(?P<between>[^.;!?]{0,120})\b(?:its|whose)\b[^.;!?]{0,35}" + value_re, text, re.I):
+        before = re.split(r"[.!?;]", text[:match.start()])[-1]
+        if not _clause_mod.search(before) and not _clause_mod.search(match.group("between")):
+            return True
     if re.search(entity_re + r"(?:'s|’s)\s+[^.;!?]{0,35}" + value_re, text, re.I):
         return True
     if re.search(entity_re + r"[^,;.!?]{0,80}\b(?:confirmed|present|established|diagnosed)\b[^;.!?]{0,20}(?:,\s*(?:and\s+)?|\band\s+)" + value_re, text, re.I):
         return True
     # An explicit appositive is supported only without a preceding tentative or
-    # negative diagnostic conclusion about that entity.
-    if re.search(entity_re + r"\s*,\s*" + value_re + r"\s*(?:,|[.!?]|$)", text, re.I):
-        before = re.split(r"[.!?;]", text[:re.search(entity_re,text,re.I).start()])[-1]
-        return not re.search(r"\b(?:insufficient|not|no|excluded|suspected|suggestive|possible|favou?red|probable|probably|likely|presumed|equivocal|indeterminate|unconfirmed|undetermined|cannot be (?:excluded|ruled out))\b", before, re.I)
+    # negative diagnostic conclusion about that entity or a trailing modifier clause.
+    appositive_matches = list(re.finditer(entity_re + r"\s*,\s*" + value_re + r"\s*(?:,|[.!?]|$)", text, re.I))
+    if appositive_matches:
+        for match in appositive_matches:
+            before = re.split(r"[.!?;]", text[:match.start()])[-1]
+            if _clause_mod.search(before):
+                return False
+            if match.group(0).rstrip().endswith(","):
+                after = re.split(r"[;.!?]", text[match.end():], maxsplit=1)[0].strip()
+                if after and _trailing_mod.search(after):
+                    return False
+        return True
     return False
 
 

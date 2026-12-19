@@ -1125,7 +1125,8 @@ def verify_export(output: Path) -> dict:
     by_id = {item.id: item for item in sources}
     pairing_mode = manifest.get("metadata", {}).get("pmc_pairing_mode")
     _validate_pmc_pairing(sources, pairing_mode, manifest.get("metadata", {}).get("pmc_required_modalities"))
-    if any(record.metadata.get("case_linkage", {}).get("version") == "pmc-single-case-4"
+    if any(isinstance(record.metadata.get("case_linkage"), dict)
+           and record.metadata["case_linkage"].get("version") == "pmc-single-case-4"
            for record in sources) and schema_version != 5:
         raise ValueError("Single-modality case linkage requires image-claims-2/schema 5")
     if any(_is_case_record(record) for record in sources) and schema_version not in {2, 4, 5}:

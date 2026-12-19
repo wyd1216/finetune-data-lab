@@ -239,8 +239,15 @@ def _rederive(root: Path, metadata: dict) -> tuple[list[dict], list[dict], dict]
         from .source_isolation import reserved_bytes
         known_bytes = reserved_bytes(benchmark)
         known_pixels = {image["pixel_sha256"] for image in benchmark["images"]}
-        if any((row.get("image") or {}).get("integrity", {}).get("sha256") in known_bytes
-                or (row.get("image") or {}).get("integrity", {}).get("pixel_sha256") in known_pixels for row in originals):
+        def _row_overlaps_eval(row):
+            image = row.get("image") if isinstance(row, dict) else None
+            integrity = image.get("integrity") if isinstance(image, dict) else None
+            if not isinstance(integrity, dict):
+                return False
+            sha_val, pix_val = integrity.get("sha256"), integrity.get("pixel_sha256")
+            return ((isinstance(sha_val, str) and sha_val in known_bytes)
+                    or (isinstance(pix_val, str) and pix_val in known_pixels))
+        if any(_row_overlaps_eval(row) for row in originals):
             raise ValueError("Detection complete original source group overlaps evaluation identities")
     chosen = core.select_positive_samples(parent_samples, parent_records, positive_target, seed)
     negative_ids = core.select_negative_source_ids(originals, negative_target, seed)

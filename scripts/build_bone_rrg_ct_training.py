@@ -496,8 +496,10 @@ def verify(publish, datasets, metadata, *, run_root=None):
         receipt = read_json(safe(publish, label["source_receipt"]))
         require(row["images"] == [v["path"] for v in label["volumes"]]
                 and [v["phase"] for v in label["volumes"]] == [v["phase"] for v in source["source_volumes"]]
-                and receipt["study_id"] == exam and not denied_hashes & {v["sha256"] for v in label["volumes"]},
+                and receipt["study_id"] == exam,
                 "Wrong CT phase, exam or image binding")
+        require(not denied_hashes & {v["sha256"] for v in label["volumes"]},
+                "Wrong CT phase, exam or image binding: denied image hash")
         phase_order(source | {"images": row["images"]}, receipt)
     return {"status": "passed", "ct_exams_replayed": len(reports), "heldout_overlap": 0,
             "manifest_sha256": validation["manifest_sha256"]}

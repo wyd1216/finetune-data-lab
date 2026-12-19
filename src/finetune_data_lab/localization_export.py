@@ -170,8 +170,10 @@ def verify_localization_export(output: Path) -> dict:
     # rather than trusting an editable eligible receipt with an empty alias list.
     pixel_members = {}
     for row in originals.values():
-        pixel = ((row.get("image") or {}).get("integrity") or {}).get("pixel_sha256")
-        if pixel:
+        image = row.get("image") if isinstance(row, dict) else None
+        integrity = image.get("integrity") if isinstance(image, dict) else None
+        pixel = integrity.get("pixel_sha256") if isinstance(integrity, dict) else None
+        if isinstance(pixel, str) and pixel:
             pixel_members.setdefault(pixel, []).append(row["source_id"])
     table = btxrd._table_rows(table_raw)
     if len(table) != len(originals):
@@ -262,10 +264,15 @@ def verify_localization_export(output: Path) -> dict:
         _, exclusions = exclude_benchmark_groups(benchmark_sources, benchmark)
         protected = reserved_bytes(benchmark)
         known_pixels = {v["pixel_sha256"] for v in benchmark["images"]}
-        if exclusions or (samples and any(
-                (r.get("image") or {}).get("integrity", {}).get("sha256") in protected
-                or (r.get("image") or {}).get("integrity", {}).get("pixel_sha256") in known_pixels
-                for r in originals.values())):
+        def _row_overlaps_eval(row):
+            image = row.get("image") if isinstance(row, dict) else None
+            integrity = image.get("integrity") if isinstance(image, dict) else None
+            if not isinstance(integrity, dict):
+                return False
+            sha_val, pix_val = integrity.get("sha256"), integrity.get("pixel_sha256")
+            return ((isinstance(sha_val, str) and sha_val in protected)
+                    or (isinstance(pix_val, str) and pix_val in known_pixels))
+        if exclusions or (samples and any(_row_overlaps_eval(r) for r in originals.values())):
             raise ValueError("Localization source group overlaps evaluation identities")
     decisions = _read_jsonl(output / "localization_quality.jsonl")
     decision_map = curated_source._keyed(decisions)

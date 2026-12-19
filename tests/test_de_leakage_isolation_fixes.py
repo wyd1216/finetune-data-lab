@@ -820,7 +820,9 @@ def test_issue14_ct_training_verify_replays_rrg_history(tmp_path, monkeypatch):
     res = mod.verify(publish, datasets, meta, run_root=runs)
     assert res["status"] == "passed" and res["ct_exams_replayed"] == 1
 
-    # Verify denied_hashes from rrg_history.index is also enforced.
+    # Verify denied_hashes from rrg_history.index is also enforced (with matching source_volumes
+    # so phase comparison succeeds and the denied-hash check itself triggers).
+    selected_exam["source_volumes"] = [{"phase": None}]
     (other_pkg / "test.jsonl").write_text(jsonl([{
         "sample_id": "h1", "patient_id": "CancerVerse:" + blocked_exam["source_patient_group"],
         "exam_id": blocked_exam["study_id"], "split": "test", "image": "images/x.png",
@@ -840,8 +842,13 @@ def test_issue14_ct_training_verify_replays_rrg_history(tmp_path, monkeypatch):
         "version": mod.VERSION, "parents": {"p": "1"}, "frozen_holdout_sha256": sha(holdout / "manifest.json"), "files": files,
     })
     write_json(publish.with_suffix(".validation.json"), {"splits": {"train": 1}, "manifest_sha256": sha(publish / "manifest.json")})
-    with pytest.raises(ValueError, match="Wrong CT phase, exam or image binding"):
+    with pytest.raises(ValueError, match="denied image hash"):
         mod.verify(publish, datasets, meta, run_root=runs)
+
+    # Replacing only the other package's hash restores a clean pass.
+    write_json(other_pkg / "manifest.json", {"artifacts": {"images/x.png": {"sha256": "a" * 64}}})
+    res_clean = mod.verify(publish, datasets, meta, run_root=runs)
+    assert res_clean["status"] == "passed" and res_clean["ct_exams_replayed"] == 1
 
     # Verify history drift yields explicit ValueError instead of KeyError.
     write_json(datasets / "catalog.json", {"assets": []})
@@ -920,3 +927,471 @@ def test_issue16_schema1_case_package_without_pairing_mode_rejected(tmp_path):
     rehash_case(package)
     with pytest.raises(ValueError, match="case package requires dataset schema version"):
         export.verify_export(package)
+
+
+# ---------------------------------------------------------------------------
+# Iteration 2 regression tests (challenger_1, challenger_2, reviewer_2)
+# ---------------------------------------------------------------------------
+
+def test_iter2_p1_2_same_split_duplicate_bridge_evicts_and_taints_component():
+    selection = {"assignments": []}
+    state = {
+        "accepted": [],
+        "seen_pixels": {"p_a1": "c201"},
+        "blocked_pixels": [],
+        "seen_documents": {},
+        "blocked_documents": [],
+    }
+    k1, k2, k3, k4 = "doi:10.1234/k1", "doi:10.1234/k2", "doi:10.1234/k3", "doi:10.1234/k4"
+    # PMC201 (train) accepted.
+    diag._apply_document_gate(state, "PMC201", "train", ["pmcid:PMC201", k1, k2], selection)
+    state["accepted"].append({"case_id": "c201", "split": "train", "document_keys": ["pmcid:PMC201", k1, k2],
+                              "record": {"metadata": {"pmcid": "PMC201"}}})
+    # PMC202 (train) rejected as same-split duplicate; edge (k2, k3) must persist in document_groups.
+    with pytest.raises(ValueError, match="duplicate_original_document_group"):
+        diag._apply_document_gate(state, "PMC202", "train", ["pmcid:PMC202", k2, k3], selection)
+    assert ["doi:10.1234/k2", "doi:10.1234/k3", "pmcid:PMC202"] in state["document_groups"]
+    # PMC203 (test) bridges via k3 -> k2 -> PMC201 and must evict PMC201 and taint all keys + pixels.
+    with pytest.raises(ValueError, match="discovered_original_doi_cross_split"):
+        diag._apply_document_gate(state, "PMC203", "test", ["pmcid:PMC203", k3, k4], selection)
+    assert state["accepted"] == []
+    expected_blocked = {"pmcid:PMC201", "pmcid:PMC202", "pmcid:PMC203", k1, k2, k3, k4}
+    assert expected_blocked <= set(state["blocked_documents"])
+    assert "p_a1" in state["blocked_pixels"]
+    # Append-only seen_documents preserves original owners.
+    assert state["seen_documents"][k2] == {"pmcid": "PMC201", "split": "train"}
+    assert state["seen_documents"][k3] == {"pmcid": "PMC202", "split": "train"}
+    # PMC204 (train) touching k2 is now blocked_document_cross_partition.
+    with pytest.raises(ValueError, match="blocked_document_cross_partition"):
+        diag._apply_document_gate(state, "PMC204", "train", ["pmcid:PMC204", k2], selection)
+    assert "pmcid:PMC204" in state["blocked_documents"]
+
+
+def test_iter2_nb1_preflight_only_rejected_extra_keys_are_blocked():
+    selection = {"assignments": []}
+    state = {"accepted": [], "seen_documents": {}, "blocked_documents": []}
+    # PMC101 rejected before acceptance; extra key must still be linked to k1.
+    diag._apply_document_gate(state, "PMC101", "train", ["pmcid:PMC101", "doi:10.1/a", "doi:10.1/extra"], selection)
+    with pytest.raises(ValueError, match="known_collected_document_cross_partition"):
+        diag._apply_document_gate(state, "PMC102", "test", ["pmcid:PMC102", "doi:10.1/a"], selection)
+    assert {"pmcid:PMC101", "pmcid:PMC102", "doi:10.1/a", "doi:10.1/extra"} <= set(state["blocked_documents"])
+    with pytest.raises(ValueError, match="blocked_document_cross_partition"):
+        diag._apply_document_gate(state, "PMC103", "train", ["pmcid:PMC103", "doi:10.1/extra"], selection)
+
+
+@pytest.mark.parametrize("mode", ["partial_flip", "partial_size", "partial_crc", "partial_missing", "acquired_flip"])
+def test_iter2_p2_11_tampered_pre_isolated_ct_fails_closed(tmp_path, monkeypatch, mode):
+    same = np.full((5, 7, 3), 512.0, dtype=np.float32)
+    ids = [f"bone_{100 + i:05d}_lesion_01" for i in range(10)]
+    ids[0] = "bone_90000_lesion_99"
+    partial = () if mode == "acquired_flip" else (0,)
+    args = make_uls_batch(tmp_path, monkeypatch, ids=ids, arrays={0: same, 3: same}, partial=partial)
+    root = args[0]
+    pairs_doc = read_json(root / "pairs.json")
+    ct_file = root / pairs_doc["pairs"][0]["ct_path"]
+    if mode in ("partial_flip", "acquired_flip"):
+        raw = bytearray(ct_file.read_bytes())
+        raw[-1] ^= 0x01
+        ct_file.write_bytes(bytes(raw))
+    elif mode == "partial_size":
+        ct_file.write_bytes(ct_file.read_bytes() + b"X")
+    elif mode == "partial_missing":
+        ct_file.unlink()
+    elif mode == "partial_crc":
+        real_inputs = uls_batch._inputs
+        def patched_inputs(*a, **kw):
+            res = list(real_inputs(*a, **kw))
+            res[3] = copy.deepcopy(res[3])
+            res[3][0]["ct_central_metadata"]["crc32"] = "00000000"
+            return tuple(res)
+        monkeypatch.setattr(uls_batch, "_inputs", patched_inputs)
+    with pytest.raises(ValueError, match="Partial|Missing file"):
+        uls_batch.build_batch(*args, tmp_path / "pkg")
+
+
+def _make_diag_selection_and_benchmark(tmp_path: Path, cases: list[dict], *, extra_bench: dict | None = None):
+    sel = {
+        "version": "bone-trial-candidates-1",
+        "previous_development_global_document_keys": [],
+        "assignments": [c["assignment"] for c in cases],
+    }
+    sel_path = tmp_path / "selection.json"
+    write_json(sel_path, sel)
+    bench = {"purpose": "evaluation_only", "images": [{"sha256": "0" * 64, "pixel_sha256": "1" * 64}]}
+    if extra_bench:
+        bench.update(extra_bench)
+    bench_path = tmp_path / "benchmark.json"
+    write_json(bench_path, bench)
+    return sel_path, bench_path
+
+
+def test_iter2_p1_5_legacy_resume_missing_pixel_keys_and_source_isolation_pin(tmp_path, monkeypatch):
+    case_a = _build_diag_case(tmp_path, "PMC501", "train")
+    case_b = _build_diag_case(tmp_path, "PMC502", "test", colors=((15, 25, 35), (45, 55, 65)))
+    sel_path, bench_path = _make_diag_selection_and_benchmark(tmp_path, [case_a, case_b])
+    monkeypatch.setattr(diag, "verify_trial_candidates", lambda p: read_json(p))
+    monkeypatch.setattr(diag, "preflight_pmc_document", lambda pmcid, *a, **k: {"PMC501": case_a, "PMC502": case_b}[pmcid]["preflight"])
+    monkeypatch.setattr(diag, "_pmc_licensed_figures", lambda pmcid, *a, **k: [{"PMC501": case_a, "PMC502": case_b}[pmcid]["record"].model_copy(deep=True)])
+    runner = FakeRunner(case_a["response"], case_a["review"], tmp_path / "fake")
+    cfg1 = diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                                target_cases=4, max_documents=2)
+    run_dir = tmp_path / "diag-legacy"
+    diag.run_bone_diagnosis(cfg1, "synthetic", run_dir, runner_factory=lambda *a: runner)
+    inv = read_json(run_dir / "invocation.json")
+    assert "source_isolation.py" in inv["implementation"]
+    # Strip seen_pixels and blocked_pixels (plus document_groups) and rewind next=1 to hit pixel gate on resume.
+    import shutil
+    state = diag._load_state(run_dir / "state.json")
+    for k in ("seen_pixels", "blocked_pixels", "document_groups"):
+        state.pop(k, None)
+    state["next"] = 1
+    state["stop_reason"] = None
+    state["accepted"] = state["accepted"][:1]
+    state["outcomes"] = state["outcomes"][:1]
+    diag._checkpoint(run_dir / "state.json", state)
+    (run_dir / "report.json").unlink()
+    shutil.rmtree(run_dir / "dataset")
+    rep = diag.run_bone_diagnosis(cfg1, "synthetic", run_dir, resume=True, runner_factory=lambda *a: runner)
+    assert rep["accepted_cases"] == 2
+    reloaded = diag._load_state(run_dir / "state.json")
+    assert [o["pmcid"] for o in reloaded["outcomes"]] == ["PMC501", "PMC502"]
+    assert all(o["status"] == "accepted" for o in reloaded["outcomes"])
+    assert "seen_pixels" in reloaded and "blocked_pixels" in reloaded and "document_groups" in reloaded
+
+
+def test_iter2_nb2_expansion_resume_merges_parent_blocklists(tmp_path, monkeypatch):
+    case_p = _build_diag_case(tmp_path, "PMC601", "train")
+    case_c = _build_diag_case(tmp_path, "PMC602", "test", colors=((5, 15, 25), (35, 45, 55)))
+    sel_path, bench_path = _make_diag_selection_and_benchmark(tmp_path, [case_p, case_c])
+    monkeypatch.setattr(diag, "verify_trial_candidates", lambda p: read_json(p))
+    monkeypatch.setattr(exp, "verify_trial_candidates", lambda p: read_json(p))
+    parent = tmp_path / "parent"
+    diag_cfg = diag.DiagnosisConfig(candidate_manifest=str(sel_path), benchmark_manifest=str(bench_path),
+                                    target_cases=2, max_documents=1)
+    monkeypatch.setattr(diag, "preflight_pmc_document", lambda *a, **k: case_p["preflight"] | {"status": "rejected", "reasons": [{"reason": "x"}]})
+    diag.run_bone_diagnosis(diag_cfg, "synthetic", parent, runner_factory=lambda *a: FakeRunner([]))
+    # Inject parent blocklists into parent state and re-hash invocation reference inside child.
+    pstate = diag._load_state(parent / "state.json")
+    pstate["blocked_pixels"] = ["b" * 64]
+    pstate["blocked_documents"] = ["doi:10.9/parent-blocked"]
+    pstate["document_groups"] = [["doi:10.9/parent-blocked", "doi:10.9/parent-linked"]]
+    diag._checkpoint(parent / "state.json", pstate)
+
+    exp_cfg = exp.ExpansionConfig(continue_from=str(parent), candidate_manifest=str(sel_path),
+                                  benchmark_manifest=str(bench_path), target_cases=2, max_documents=2)
+    monkeypatch.setattr(exp, "preflight_pmc_document", lambda *a, **k: case_c["preflight"] | {"status": "rejected", "reasons": [{"reason": "y"}]})
+    child = tmp_path / "child"
+    exp.expand_bone_diagnosis(exp_cfg, "synthetic", child, runner_factory=lambda *a: FakeRunner([]))
+    inv = read_json(child / "invocation.json")
+    assert "source_isolation.py" in inv["implementation"]
+    # Simulate an in-flight child checkpoint lacking inherited blocklists and verify resume merges them.
+    cstate = diag._load_state(child / "state.json")
+    cstate["blocked_pixels"] = []
+    cstate["blocked_documents"] = []
+    cstate["document_groups"] = []
+    diag._checkpoint(child / "state.json", cstate)
+    (child / "report.json").unlink()
+    exp.expand_bone_diagnosis(exp_cfg, "synthetic", child, resume=True, runner_factory=lambda *a: FakeRunner([]))
+    merged = diag._load_state(child / "state.json")
+    assert "b" * 64 in merged["blocked_pixels"]
+    assert {"doi:10.9/parent-blocked", "doi:10.9/parent-linked"} <= set(merged["blocked_documents"])
+
+    # Retained accepted case colliding with inherited blocked_documents fails closed on resume.
+    cstate = diag._load_state(child / "state.json")
+    cstate["accepted"] = [{"case_id": "bad", "split": "train", "document_keys": ["doi:10.9/parent-linked"],
+                           "record": {"metadata": {"pmcid": "PMC699"}, "images": []}}]
+    cstate["blocked_documents"] = []
+    cstate["document_groups"] = []
+    diag._checkpoint(child / "state.json", cstate)
+    (child / "report.json").unlink()
+    with pytest.raises(ValueError, match="Parent original document cross-partition conflict"):
+        exp.expand_bone_diagnosis(exp_cfg, "synthetic", child, resume=True, runner_factory=lambda *a: FakeRunner([]))
+
+
+def test_iter2_p1_7_uppercase_hex_and_none_provenance(tmp_path):
+    from finetune_data_lab import source_isolation
+    from finetune_data_lab.models import Settings
+    img = tmp_path / "img.png"
+    Image.new("RGB", (8, 8), (12, 34, 56)).save(img)
+    file_sha = sha(img)
+    undec_sha = "abcdef0123456789" * 4
+    rec_upper = EvidenceRecord(
+        id="u1", source="synthetic", source_id="u1", url="https://example.invalid", license="cc0-1.0",
+        evidence="Synthetic", group_id="g1", images=[ImageRef(path=str(img), sha256=file_sha)],
+        metadata={"image_provenance": [{"original_sha256": undec_sha.upper()}]},
+    )
+    assert diag._record_bytes_overlap(rec_upper, {undec_sha}) is True
+    rec_none = rec_upper.model_copy(deep=True)
+    rec_none.metadata["image_provenance"] = None
+    assert diag._record_bytes_overlap(rec_none, {undec_sha}) is False
+    kept, excluded, conflicts, _ = source_isolation.partition_sources(
+        [rec_upper], [rec_upper], Settings(), None, {undec_sha},
+    )
+    assert kept == [] and len(excluded) == 1 and not conflicts
+
+
+def test_iter2_p1_11_legacy_parent_pixel_collision_closes_secondary_pixels_and_docs(tmp_path):
+    parent = tmp_path / "parent"
+    for sub in ("preflights", "collected"):
+        (parent / sub).mkdir(parents=True)
+    p_shared = tmp_path / "shared.png"; Image.new("RGB", (8, 8), (10, 10, 10)).save(p_shared)
+    p_a2 = tmp_path / "a2.png"; Image.new("RGB", (8, 8), (20, 20, 20)).save(p_a2)
+    p_b2 = tmp_path / "b2.png"; Image.new("RGB", (8, 8), (30, 30, 30)).save(p_b2)
+    sh_pix = quality.inspect_image(p_shared)["pixel_sha256"]
+    a2_pix = quality.inspect_image(p_a2)["pixel_sha256"]
+    b2_pix = quality.inspect_image(p_b2)["pixel_sha256"]
+    write_json(parent / "preflights/PMC951.json", {
+        "pmcid": "PMC951", "metadata": {"doi": "10.1234/a951"}, "original_attribution": {"dois": []},
+    })
+    write_json(parent / "preflights/PMC952.json", {
+        "pmcid": "PMC952", "metadata": {"doi": "10.1234/b952"}, "original_attribution": {"dois": []},
+    })
+    write_json(parent / "collected/PMC951.json", {"records": [{"images": [
+        {"path": str(p_shared), "sha256": sha(p_shared)},
+        {"path": str(p_a2), "sha256": sha(p_a2)},
+    ]}]})
+    write_json(parent / "collected/PMC952.json", {"records": [{"images": [
+        {"path": str(p_shared), "sha256": sha(p_shared)},
+        {"path": str(p_b2), "sha256": sha(p_b2)},
+    ]}]})
+    diag._checkpoint(parent / "state.json", {
+        "accepted": [],
+        "outcomes": [
+            {"pmcid": "PMC951", "split": "train", "status": "rejected"},
+            {"pmcid": "PMC952", "split": "test", "status": "rejected"},
+        ],
+    })
+    _, _, _, blocked_pixels, blocked_documents = exp.prior_state([parent])
+    assert {sh_pix, a2_pix, b2_pix} <= set(blocked_pixels)
+    assert {"pmcid:PMC951", "pmcid:PMC952", "doi:10.1234/a951", "doi:10.1234/b952"} <= set(blocked_documents)
+
+
+def test_iter2_p3_1_record_images_whitespace_and_bare_string():
+    assert rrg_history.record_images({"image": "   "}) == []
+    assert rrg_history.record_images({"image": "   ", "input": {"image": "b.png"}}) == ["b.png"]
+    assert rrg_history.record_images({"input": {"image": "   "}}) == []
+    assert rrg_history.record_images({"images": "abc.png"}) == []
+    assert rrg_history.record_images({"images": ("a.png", "b.png")}) == ("a.png", "b.png")
+
+
+@pytest.mark.parametrize("bad_integrity", [None, "bad"])
+def test_iter2_p2_2_non_dict_integrity_does_not_crash(tmp_path, monkeypatch, bad_integrity):
+    import test_localization_pipeline as loc_fixtures
+    from finetune_data_lab import detection_pipeline, supervision_audit
+    _, index = loc_fixtures.material(tmp_path, monkeypatch)
+    # curated_source._validate_source_row rejects non-dict integrity with ValueError (not AttributeError).
+    with pytest.raises(ValueError, match="Original image locator/digest mismatch"):
+        curated_source._validate_source_row(
+            {"original_labels": {"image_id": "x.png", "tumor": "0"}, "image_id": "x.png",
+             "source_id": "figshare:27865398:v1:x.png", "table_row": 2, "table_path": "dataset.xlsx",
+             "table_sheet": "sheet1", "table_archive_member": curated_source.btxrd.TABLE_MEMBER,
+             "source_group": curated_source.btxrd.GROUP_ID, "patient_id": None, "split": None,
+             "source_url": curated_source.btxrd.PUBLIC_URL, "license": "cc-by-4.0",
+             "source_class": None, "image": {"integrity": bad_integrity}},
+            {"image_id": "x.png", "tumor": "0"}, 2, {},
+        )
+    # localization_export.verify_localization_export hits _row_overlaps_eval cleanly without AttributeError.
+    clean_bench = {"purpose": "evaluation_only", "images": [{"sha256": "f" * 64, "pixel_sha256": "e" * 64}]}
+    clean_bench_path = tmp_path / "clean-bench.json"; write_json(clean_bench_path, clean_bench)
+    loc_res = localization.build_localization_dataset(index, tmp_path / "loc-run", target=1,
+                                                      benchmark_manifest=clean_bench_path)
+    loc_pkg = Path(loc_res["dataset"])
+    real_keyed = curated_source._keyed
+    def patched_keyed(rows):
+        mapping = real_keyed(rows)
+        if any(isinstance(r, dict) and "image_id" in r and "source_quality" not in r for r in rows):
+            mapping["extra-bad-integrity"] = {"source_id": "extra-bad-integrity", "image": {"integrity": bad_integrity}}
+        return mapping
+    with monkeypatch.context() as m:
+        m.setattr(curated_source, "_keyed", patched_keyed)
+        # Reaches line 173 pixel_members loop (no AttributeError); fails cleanly at table coverage check.
+        with pytest.raises(ValueError, match="Portable source table/annotation coverage mismatch"):
+            localization_export.verify_localization_export(loc_pkg)
+
+    # Also exercise localization_export._row_overlaps_eval (line 265) directly by mutating
+    # an originals entry immediately before line 265 runs.
+    captured_originals = []
+    def capturing_keyed(rows):
+        mapping = real_keyed(rows)
+        if any(isinstance(r, dict) and "image_id" in r and "source_quality" not in r for r in rows):
+            captured_originals.append(mapping)
+        return mapping
+    real_excl = quality.exclude_benchmark_groups
+    hit_row_overlap = []
+    def mutating_excl(records, bench):
+        hit_row_overlap.append(True)
+        target_row = next(iter(captured_originals[-1].values()))
+        target_row["image"] = {"integrity": bad_integrity}
+        return real_excl(records, bench)
+    with monkeypatch.context() as m:
+        m.setattr(curated_source, "_keyed", capturing_keyed)
+        m.setattr(quality, "exclude_benchmark_groups", mutating_excl)
+        assert localization_export.verify_localization_export(loc_pkg)["valid"] is True
+        assert hit_row_overlap == [True]
+
+    # detection_export._rederive hits _row_overlaps_eval cleanly without AttributeError.
+    audit_dir = tmp_path / "absence-audit"
+    supervision_audit.audit_supervision(index, audit_dir)
+    loc_res2 = localization.build_localization_dataset(index, tmp_path / "loc-run2", target=1)
+    det_res = detection_pipeline.build_detection_dataset(
+        Path(loc_res2["dataset"]), index, tmp_path / "det-run", absence_audit=audit_dir,
+        positive_target=1, negative_target=1,
+    )
+    det_pkg = Path(det_res["dataset"])
+    rep_det = read_json(det_pkg / "report.json")
+    rep_det["metadata"]["benchmark_manifest"] = clean_bench
+    rep_det["metadata"]["execution_request"]["benchmark_manifest_sha256"] = digest(clean_bench)
+    rep_det["metadata"]["config_fingerprint"] = digest(rep_det["metadata"]["execution_request"])
+    write_json(det_pkg / "report.json", rep_det)
+    man_det = read_json(det_pkg / "manifest.json")
+    man_det["metadata"] = rep_det["metadata"]
+    man_det["artifacts"]["report.json"] = sha(det_pkg / "report.json")
+    write_json(det_pkg / "manifest.json", man_det)
+    real_ctx = detection_export._source_context
+    def patched_ctx(*a, **kw):
+        src_manifest, originals = real_ctx(*a, **kw)
+        return src_manifest, [*originals, {"source_id": "extra-bad", "image": {"integrity": bad_integrity},
+                                           "original_labels": {"tumor": "0"}, "source_quality": {"status": "quarantined"}}]
+    with monkeypatch.context() as m:
+        m.setattr(detection_export, "_source_context", patched_ctx)
+        # Reaches line 242 benchmark check (no AttributeError); fails cleanly at selection/coverage check.
+        with pytest.raises(ValueError):
+            detection_export._rederive(det_pkg, rep_det["metadata"])
+
+
+def test_iter2_p3_4b_case_linkage_none_raises_value_error(tmp_path):
+    package = publish_case(tmp_path)
+    src_lines = [json.loads(line) for line in (package / "sources.jsonl").read_text().splitlines() if line.strip()]
+    src_lines[0]["metadata"]["case_linkage"] = None
+    (package / "sources.jsonl").write_text(jsonl(src_lines))
+    for name in ("manifest.json", "report.json"):
+        doc = json.loads((package / name).read_text())
+        doc["schema_version"] = 1
+        doc["metadata"].pop("pmc_pairing_mode", None)
+        (package / name).write_text(json.dumps(doc))
+    manifest = json.loads((package / "manifest.json").read_text())
+    for removed in ("audit.jsonl", "task.json"):
+        manifest["artifacts"].pop(removed, None)
+        p = package / removed
+        if p.exists():
+            p.unlink()
+    (package / "manifest.json").write_text(json.dumps(manifest))
+    rehash_case(package)
+    with pytest.raises(ValueError, match="case package requires dataset schema version"):
+        export.verify_export(package)
+
+
+@pytest.mark.parametrize("text", [
+    "Exampleoma was confirmed; probable Exampleoma, WHO grade II.",
+    "Exampleoma was confirmed; likely Exampleoma, WHO grade II.",
+    "Exampleoma, WHO grade II, and probable.",
+    "Exampleoma, WHO grade II, but probably not.",
+    "Probable Exampleoma, and its WHO grade II was uncertain.",
+    "Favored Exampleoma, whose WHO grade II was uncertain.",
+    "Suspected Exampleoma, and its WHO grade II was uncertain.",
+    "The lesion was probable Exampleoma, and its WHO grade II was uncertain.",
+    "The tumor favored Exampleoma, and its WHO grade II was uncertain.",
+    "The lesion was favored as Exampleoma, and its WHO grade II was uncertain.",
+    "Exampleoma, which was favored, and its WHO grade II was uncertain.",
+    "Exampleoma, probably, and its WHO grade II was uncertain.",
+    "Exampleoma was confirmed, and the target remains probable, and its WHO grade II was uncertain.",
+    "Exampleoma was confirmed, and it remains probable, and its WHO grade II was uncertain.",
+    "Exampleoma was confirmed, yet it was favored, and its WHO grade II was uncertain.",
+])
+def test_iter2_issue8_f5_to_f8_block_entity_exemption(text):
+    record, raw, value = entity_value(attribute_text=text)
+    result = cohort_receipt(record, raw, value)
+    assert result["decision"]["attribute_decisions"][0]["status"] == "blocking"
+    assert cohort.cohort_decision(result) == "uncertain"
+
+
+@pytest.mark.parametrize("text", [
+    "The Exampleoma was confirmed, and WHO grade II remained indeterminate after ancillary histopathological reassessment.",
+    "Exampleoma was confirmed, and its WHO grade II was uncertain.",
+    "WHO grade II of Exampleoma was indeterminate.",
+    "WHO grade II of Exampleoma was uncertain.",
+    "Exampleoma was confirmed, and WHO grade II was probable.",
+    "Exampleoma, WHO grade II.",
+    "The Exampleoma was confirmed, and WHO grade II remained equivocal.",
+])
+def test_iter2_issue8_clean_positive_controls_remain_eligible(text):
+    record, raw, value = entity_value(attribute_text=text)
+    result = cohort_receipt(record, raw, value)
+    assert cohort.cohort_decision(result) == "eligible"
+    assert result["decision"]["attribute_decisions"][0]["status"] == "ancillary_supported"
+
+
+def test_iter2_issue9_f1_to_f4_spine_trial_framework_hardening(tmp_path, monkeypatch):
+    # F1 & F2: non-dict worker results and bool/float formal_training_rows_created raise ValueError.
+    receipt = {"code_files": {"a": "1" * 64}, "processor_files": {"p": "2" * 64}, "accepted": 2}
+    rsha = "3" * 64
+    for bad_result in ([], None, "passed", 1):
+        with pytest.raises(ValueError, match="complete evaluation preprocessing"):
+            stf._validate_worker_result(bad_result, "trl", receipt, rsha)
+    good = {
+        "version": stf.VERSION, "status": "passed", "framework": "trl",
+        "code_files": receipt["code_files"], "processor_files": receipt["processor_files"],
+        "worker_inputs_sha256": rsha, "formal_training_rows_created": 0,
+        "training_started": False, "model_weights_loaded": False, "multi_image_order_verified": True,
+        "negative_controls": {k: True for k in stf.CONTROLS},
+        "original": {"samples": 2, "images": 2, "batch_count": 1, "batches": [{}], **{f: True for f in stf.FLAGS}},
+    }
+    for bad_rows in (False, 0.0):
+        bad = copy.deepcopy(good)
+        bad["formal_training_rows_created"] = bad_rows
+        with pytest.raises(ValueError, match="complete evaluation preprocessing"):
+            stf._validate_worker_result(bad, "trl", receipt, rsha)
+
+    # F3: _view deduplicates resolved image paths (images/./... and images//...).
+    for alias in ("images/./clean-0.png", "images//clean-0.png"):
+        sub = tmp_path / ("alias-" + alias.replace("/", "_").replace(".", "d"))
+        sub.mkdir()
+        trial = spine_fixture(sub)
+        acc = [json.loads(line) for line in (trial / "accepted.jsonl").read_text().splitlines() if line.strip()]
+        trl = [json.loads(line) for line in (trial / "trl/eval.jsonl").read_text().splitlines() if line.strip()]
+        lf = [json.loads(line) for line in (trial / "llamafactory/eval.jsonl").read_text().splitlines() if line.strip()]
+        acc[1]["images"] = [alias]
+        acc[1]["image_sha256"] = acc[0]["image_sha256"]
+        trl[1]["images"] = [alias]
+        lf[1]["images"] = [alias]
+        (trial / "accepted.jsonl").write_text(jsonl(acc))
+        (trial / "trl/eval.jsonl").write_text(jsonl(trl))
+        (trial / "llamafactory/eval.jsonl").write_text(jsonl(lf))
+        with pytest.raises(ValueError, match="one-image evaluation"):
+            stf._view(trial, sub / "scratch", question=acc[0]["question"])
+
+    # F4: _worker rejects scratch=out/../out and batch_size=True.
+    out = tmp_path / "out"; out.mkdir()
+    rpath = out / "worker-inputs.json"
+    write_json(rpath, {
+        "version": stf.VERSION, "purpose": "evaluation_only", "batch_size": 1,
+        "source_directory": str(out), "reference_directory": str(out),
+        "trial_directory": str(out), "processor_directory": str(out),
+    })
+    with pytest.raises(ValueError, match="purpose/version/batch"):
+        stf._worker("trl", out, out, out, out, rpath, out / "child", True)
+    with pytest.raises(ValueError, match="isolated output child"):
+        stf._worker("trl", out, out, out, out, rpath, out / ".." / out.name, 1)
+
+    # F4: main() --worker rejects symlinked --receipt and --timeout nan.
+    sym_receipt = out / "sym-worker-inputs.json"
+    sym_receipt.symlink_to(rpath)
+    monkeypatch.setattr(sys, "argv", [
+        "stf", "--worker", "trl", "--source", str(out), "--reference", str(out), "--trial", str(out),
+        "--processor", str(out), "--receipt", str(sym_receipt), "--scratch", str(out),
+        "--output", str(out / "trl.json"), "--timeout", "10",
+    ])
+    with pytest.raises(ValueError, match="symlink"):
+        stf.main()
+    monkeypatch.setattr(sys, "argv", [
+        "stf", "--worker", "trl", "--source", str(out), "--reference", str(out), "--trial", str(out),
+        "--processor", str(out), "--receipt", str(rpath), "--scratch", str(out),
+        "--output", str(out / "trl.json"), "--timeout", "nan",
+    ])
+    with pytest.raises(ValueError, match="Invalid framework limits"):
+        stf.main()
+
+    # Positive control: venv python symlink is preserved by _python_executable.
+    venv_py = tmp_path / "venv-python"
+    venv_py.symlink_to(sys.executable)
+    assert stf._python_executable(venv_py) == str(venv_py)

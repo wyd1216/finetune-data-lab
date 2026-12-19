@@ -46,13 +46,13 @@ def read_cohort(package):
 
 def record_images(row):
     images = row.get("images")
-    if images:
+    if isinstance(images, (list, tuple)) and images:
         return images
     image = row.get("image")
-    if isinstance(image, str) and image:
+    if isinstance(image, str) and image.strip():
         return [image]
     nested = row.get("input")
-    if isinstance(nested, dict) and isinstance(nested.get("image"), str) and nested["image"]:
+    if isinstance(nested, dict) and isinstance(nested.get("image"), str) and nested["image"].strip():
         return [nested["image"]]
     return []
 
