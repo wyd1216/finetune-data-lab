@@ -340,15 +340,15 @@ def _verify_portable(root: Path):
                 "Ineligible or mismatched v3 evidence row")
         prompt_index = prompt_lookup.get(target.get("instruction"))
         require(prompt_index is not None, "Unknown v3 instruction prompt")
-        expected_target = record(ref, prompt_index)
-        require(target == expected_target, "v3 accepted row differs from evidence derivation")
-        require(ref.get("focus_index") == focus(ref) and ref.get("stratum") == stratum(ref),
-                "v3 evidence focus or stratum mismatch")
         identity = ref.get("image_identity")
         require(isinstance(identity, dict) and _is_sha256(identity.get("sha256"))
                 and _is_sha256(identity.get("pixel_sha256")), "Invalid v3 evidence image_identity")
         require(isinstance(ref.get("image"), str) and bool(ref["image"].strip()),
                 "Invalid v3 evidence image path")
+        expected_target = record(ref, prompt_index)
+        require(target == expected_target, "v3 accepted row differs from evidence derivation")
+        require(ref.get("focus_index") == focus(ref) and ref.get("stratum") == stratum(ref),
+                "v3 evidence focus or stratum mismatch")
         image = target.get("image")
         require(isinstance(image, str) and image in files and image not in seen_images
                 and files[image] == target.get("image_sha256") == identity["sha256"],

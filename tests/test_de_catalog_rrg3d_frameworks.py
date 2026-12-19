@@ -1415,3 +1415,24 @@ def test_iteration2_messages_view_outward_symlinks_and_btxrd_v3_hardening(record
         btxrd_v3.verify(v3_fifo, portable=True)
 
 
+@pytest.mark.parametrize("case,match", [
+    ("identity_missing", "image_identity"),
+    ("identity_none", "image_identity"),
+    ("identity_str", "image_identity"),
+    ("ref_image_missing", "image path"),
+])
+def test_iteration3_btxrd_v3_portable_guard_order(tmp_path, case, match):
+    pkg, manifest = _make_btxrd_v3_package(tmp_path / f"v3-guard-{case}")
+    ev = read_json(pkg / "evidence.jsonl")
+    if case == "identity_missing":
+        ev.pop("image_identity")
+    elif case == "identity_none":
+        ev["image_identity"] = None
+    elif case == "identity_str":
+        ev["image_identity"] = "not-a-dict"
+    else:
+        ev.pop("image")
+    (pkg / "evidence.jsonl").write_text(jsonl([ev]), encoding="utf-8")
+    _rehash_btxrd_v3(pkg, manifest)
+    with pytest.raises(ValueError, match=match):
+        btxrd_v3.verify(pkg, portable=True)
