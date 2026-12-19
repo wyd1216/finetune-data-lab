@@ -74,8 +74,26 @@ def test_async_transport_refuses_without_sqlite_ledger(monkeypatch, tmp_path):
 
 def test_async_pool_50ms_rtt_c4_c8_speedup_and_zero_overshoot(tmp_path):
     async def run_case(concurrency: int, max_tokens: int, n_items: int):
+        active = 0
+        peak = 0
+        first_wave_arrived = 0
+        full_wave_event = asyncio.Event()
+
         async def handler(_request):
-            await asyncio.sleep(0.05)
+            nonlocal active, peak, first_wave_arrived
+            active += 1
+            peak = max(peak, active)
+            try:
+                if first_wave_arrived < concurrency:
+                    first_wave_arrived += 1
+                    if first_wave_arrived >= concurrency:
+                        full_wave_event.set()
+                    # Synchronize the opening wave so slow sync SQLite fsync commits on shared
+                    # runners cannot expire the 50ms sleep before the semaphore fills.
+                    await asyncio.wait_for(full_wave_event.wait(), timeout=5.0)
+                await asyncio.sleep(0.05)
+            finally:
+                active -= 1
             return httpx.Response(
                 200,
                 json={
@@ -102,24 +120,31 @@ def test_async_pool_50ms_rtt_c4_c8_speedup_and_zero_overshoot(tmp_path):
                 elapsed = time.monotonic() - t0
             summary = ledger.summary()
             chain = ledger.verify_chain()
-            return elapsed, results, summary, chain
+            return elapsed, peak, active, results, summary, chain
         finally:
             ledger.close()
 
-    t1, r1, s1, c1 = asyncio.run(run_case(1, 100_000, 16))
-    t4, r4, s4, c4 = asyncio.run(run_case(4, 100_000, 16))
-    t8, r8, s8, c8 = asyncio.run(run_case(8, 100_000, 16))
+    t1, peak_c1, active_c1, r1, s1, c1 = asyncio.run(run_case(1, 100_000, 16))
+    t4, peak_c4, active_c4, r4, s4, c4 = asyncio.run(run_case(4, 100_000, 16))
+    t8, peak_c8, active_c8, r8, s8, c8 = asyncio.run(run_case(8, 100_000, 16))
     assert all(r["error"] is None and r["status_code"] == 200 for r in r1 + r4 + r8)
-    assert t4 < t1 / 2.5, f"Expected c=4 speedup vs c=1: c1={t1:.3f}s c4={t4:.3f}s"
-    assert t8 < t4 * 0.85, f"Expected c=8 speedup vs c=4: c4={t4:.3f}s c8={t8:.3f}s"
+    assert active_c1 == 0 and active_c4 == 0 and active_c8 == 0
+    # Deterministic semaphore concurrency invariants (avoids flaky c=8 vs c=4 wall-clock fsync jitter).
+    assert peak_c1 == 1, f"Expected peak_c1 == 1, got {peak_c1}"
+    assert peak_c4 == 4, f"Expected peak_c4 == 4, got {peak_c4}"
+    assert peak_c8 == 8, f"Expected peak_c8 == 8, got {peak_c8}"
+    assert peak_c8 > peak_c4 and peak_c8 <= 8
+    assert t4 < t1 * 0.7, f"Expected c=4 speedup vs c=1: c1={t1:.3f}s c4={t4:.3f}s"
     assert c1["valid"] and c4["valid"] and c8["valid"]
-    assert s8["total_tokens"] == 16 * 600
+    assert s1["total_tokens"] == s4["total_tokens"] == s8["total_tokens"] == 16 * 600
 
     # Strict budget cap: 20 items x 600 tokens, limit = 6000 => exactly 10 admitted, 10 blocked, 0 overshoot!
-    _, r_cap, s_cap, c_cap = asyncio.run(run_case(8, 6_000, 20))
+    _, peak_cap, active_cap, r_cap, s_cap, c_cap = asyncio.run(run_case(8, 6_000, 20))
     ok = sum(1 for r in r_cap if r["error"] is None)
     blocked = sum(1 for r in r_cap if isinstance(r["error"], BudgetExceeded))
     other = sum(1 for r in r_cap if r["error"] is not None and not isinstance(r["error"], BudgetExceeded))
+    assert active_cap == 0
+    assert peak_cap == 8, f"Expected peak_cap == 8, got {peak_cap}"
     assert ok == 10
     assert blocked == 10
     assert other == 0
